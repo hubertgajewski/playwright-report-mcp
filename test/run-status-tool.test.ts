@@ -24,6 +24,7 @@ import {
 } from './helpers/mcp.js';
 import type { TextContent } from './helpers/mcp.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import ProgressReporter from '../src/progress-reporter.js';
 
 setupMcpClient();
 
@@ -121,6 +122,62 @@ describe('run_tests — non-blocking status polling', () => {
 
     expect(status.progress).toEqual({ current: 528, total: 662 });
     expect(JSON.stringify(status)).not.toContain('Running 662 tests');
+  });
+
+  it('counts each test ID only once even when a worker retries before the next test', () => {
+    const write = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    vi.stubEnv('PW_MCP_RUN_ID', 'run-example');
+    try {
+      const reporter = new ProgressReporter();
+      const tests = [{ id: 'one' }, { id: 'two' }, { id: 'three' }];
+      reporter.onBegin({}, { allTests: () => tests });
+      reporter.onTestBegin(tests[0]);
+      reporter.onTestBegin(tests[1]);
+      reporter.onTestBegin({ id: 'one' });
+      expect(write).toHaveBeenCalledTimes(3);
+      expect(write).toHaveBeenLastCalledWith('run-example[2/3]\n');
+      reporter.onTestBegin(tests[2]);
+      expect(write).toHaveBeenLastCalledWith('run-example[3/3]\n');
+    } finally {
+      write.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('accepts only this run’s progress and ignores retry markers and unrelated output', async () => {
+    const run = mockNextSpawn(createSpawnControl());
+    const { runId } = parseTrackedRunStatusResult(
+      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+    );
+    const poll = async () =>
+      parseTrackedRunStatusResult(
+        await client.callTool({ name: 'get_run_status', arguments: { runId } })
+      );
+
+    run.child.stdout.write('Log message [3/4]\n');
+    run.child.stderr.write(`run-other[2/3]\n${runId}[4/3]\n${runId}[0/`);
+    expect((await poll()).progress).toEqual({ current: null, total: null });
+    run.child.stderr.write('3]\n');
+    expect((await poll()).progress).toEqual({ current: 0, total: 3 });
+    run.child.stderr.write(`${runId}[1/3]\n${runId}[2/3]\n`);
+    run.child.stdout.write('[3/3] [Chromium] › tests/forms.spec.ts:9:1 › retry\n');
+    run.child.stderr.write(`${runId}[1/3]\n${runId}[3/4]\n`);
+    const status = await poll();
+    expect(status.progress).toEqual({ current: 2, total: 3 });
+    expect(JSON.stringify(status)).not.toContain('forms.spec.ts');
+  });
+
+  it('preserves an existing additional Playwright reporter', async () => {
+    vi.stubEnv('PW_TEST_REPORTER', './custom.js');
+    try {
+      mockNextSpawn(createSpawnControl());
+      await client.callTool({ name: 'run_tests', arguments: { wait: false } });
+      expect(spawnMock.mock.calls[0][2]).toMatchObject({
+        env: { PW_TEST_REPORTER: './custom.js' },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('reports live stats for a running run after results.json is updated', async () => {

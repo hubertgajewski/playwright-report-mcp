@@ -14,7 +14,8 @@ import {
   UnsupportedProtocolVersionError,
 } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import { existsSync, readdirSync } from 'fs';
+import { existsSync, readdirSync, readFileSync } from 'fs';
+import { setTimeout as delay } from 'timers/promises';
 import { homedir } from 'os';
 import { join, resolve } from 'path';
 import { fileURLToPath } from 'url';
@@ -70,12 +71,12 @@ function serverEnvironment(): Record<string, string> {
   return env;
 }
 
-function serverTransport() {
+function serverTransport(cwd = PW_PROJECT, env = serverEnvironment()) {
   return new StdioClientTransport({
     command: 'node',
     args: [DIST_INDEX],
-    cwd: PW_PROJECT,
-    env: serverEnvironment(),
+    cwd,
+    env,
   });
 }
 
@@ -155,6 +156,56 @@ function parseResult(result: Awaited<ReturnType<typeof client.callTool>>) {
   expect(result.isError).toBeFalsy();
   return JSON.parse((result.content as TextContent[])[0].text);
 }
+
+describe.skipIf(!existsSync(DIST_INDEX) || !fixtureInstalled())('background progress', () => {
+  it.each(['line', 'list', 'dot', 'json', 'list,json'])(
+    'tracks %s reporting',
+    async (reporters) => {
+      const cwd = join(PW_PROJECT, 'progress');
+      const monitor = new Client({ name: 'progress-client', version: '1.0.0' });
+      await monitor.connect(
+        serverTransport(cwd, { ...serverEnvironment(), FIXTURE_REPORTERS: reporters })
+      );
+      try {
+        const { runId, progress } = parseResult(
+          await monitor.callTool({
+            name: 'run_tests',
+            arguments: { wait: false, workers: 2, retries: 1, timeout: 30_000 },
+          })
+        );
+        expect(progress).toEqual({ current: null, total: null });
+        const counts: number[] = [];
+        let status;
+        do {
+          await delay(50);
+          status = parseResult(
+            await monitor.callTool({ name: 'get_run_status', arguments: { runId } })
+          );
+          if (status.state === 'running' && status.progress.current !== null) {
+            expect(status.progress.total).toBe(3);
+            expect(status.progress.current).toBeGreaterThanOrEqual(counts.at(-1) ?? 0);
+            expect(status.progress.current).toBeLessThanOrEqual(3);
+            counts.push(status.progress.current);
+          }
+        } while (status.state === 'running');
+        expect(status.state).toBe('completed');
+        expect(counts).toEqual(expect.arrayContaining([2, 3]));
+        expect(status.progress).toEqual({ current: 3, total: 3 });
+        if (reporters.includes('json')) {
+          expect(status.stats).toMatchObject({ expected: 2, flaky: 1 });
+          const report = JSON.parse(readFileSync(join(cwd, 'test-results/results.json'), 'utf8'));
+          expect(report.config.reporter.map(([name]: string[]) => name)).toEqual(
+            reporters.split(',')
+          );
+          const attachment = report.suites[0].specs[1].tests[0].results[0].attachments[0];
+          expect(existsSync(attachment.path)).toBe(true);
+        }
+      } finally {
+        await monitor.close();
+      }
+    }
+  );
+});
 
 describe.skipIf(SKIP)('MCP server e2e — fixture Playwright project', () => {
   beforeAll(async () => {
