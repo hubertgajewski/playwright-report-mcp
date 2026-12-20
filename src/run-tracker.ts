@@ -14,7 +14,8 @@ const MAX_ACTIVE_RUNS = 4;
 const MAX_TRACKED_RUNS = 50;
 const KILL_ESCALATION_MS = 5_000;
 const PROGRESS_REPORTER = fileURLToPath(new URL('./progress-reporter.js', import.meta.url));
-const LINE_PROGRESS = /(?:^|\n|\x1b\[2K)\[(\d{1,10})\/(\d{1,10})\] (?=\[|[^\r\n]+:\d+:\d)/g;
+const LINE_PROGRESS =
+  /(?:^|\n|\x1b\[2K)\[(\d{1,10})\/(\d{1,10})\] (?=[^\r\n]{1,1024}:\d{1,10}:\d{1,10} ›)/g;
 
 type TrackedRunState = 'running' | 'completed' | 'failed' | 'timedOut';
 
@@ -54,15 +55,15 @@ function emptyProgress(): RunProgress {
 
 function progressReader(pattern: RegExp, update: (current: number, total: number) => void) {
   let carry = '';
-  return (chunk: Buffer) => {
+  return (chunk: Buffer | string) => {
     const text = carry + chunk.toString();
     for (const match of text.matchAll(pattern)) {
       const current = Number(match[1]);
       const total = Number(match[2]);
       if (current <= total) update(current, total);
     }
-    // A split marker can include a run UUID and two 10-digit counts.
-    carry = text.slice(-80);
+    // Keep enough for a split line marker including the project, path and location.
+    carry = text.slice(-1100);
   };
 }
 
@@ -191,13 +192,15 @@ export class RunTracker {
     // once the reporter starts, since line counts include retry attempts.
     let hasReporter = false;
     const readLine = progressReader(LINE_PROGRESS, updateProgress);
-    child.stdout?.on('data', (chunk) => {
+    child.stdout?.setEncoding('utf8').on('data', (chunk) => {
       if (!hasReporter) readLine(chunk);
     });
     const marker = new RegExp(`${run.id}\\[(\\d{1,10})/(\\d{1,10})\\]`, 'g');
     child.stderr?.on(
       'data',
       progressReader(marker, (current, total) => {
+        // Only the first reporter marker can correct an unrelated stdout total.
+        if (!hasReporter && run.progress.total !== total) run.progress = emptyProgress();
         hasReporter = true;
         updateProgress(current, total);
       })

@@ -139,6 +139,37 @@ describe('run_tests — non-blocking status polling', () => {
     expect(status.progress).toEqual({ current: 1, total: 3 });
   });
 
+  it('ignores setup timestamps and log levels that resemble line progress', async () => {
+    const run = mockNextSpawn(createSpawnControl());
+    const { runId } = parseTrackedRunStatusResult(
+      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+    );
+
+    run.child.stdout.write('[1/3] Seeding users at 10:00:01\n[2/3] [INFO] Ready\n');
+    const status = parseTrackedRunStatusResult(
+      await client.callTool({ name: 'get_run_status', arguments: { runId } })
+    );
+    expect(status.progress).toEqual({ current: null, total: null });
+  });
+
+  it('lets the reporter replace a conflicting stdout total and continue advancing', async () => {
+    const run = mockNextSpawn(createSpawnControl());
+    const { runId } = parseTrackedRunStatusResult(
+      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+    );
+    const poll = async () =>
+      parseTrackedRunStatusResult(
+        await client.callTool({ name: 'get_run_status', arguments: { runId } })
+      );
+
+    run.child.stdout.write('[1/3] example.spec.ts:1:1 › stray output\n');
+    expect((await poll()).progress).toEqual({ current: 1, total: 3 });
+    run.child.stderr.write(`${runId}[0/2]\n`);
+    expect((await poll()).progress).toEqual({ current: 0, total: 2 });
+    run.child.stderr.write(`${runId}[1/2]\n${runId}[2/3]\n`);
+    expect((await poll()).progress).toEqual({ current: 1, total: 2 });
+  });
+
   it('keeps progress monotonic when the reporter arrives after line output', async () => {
     const run = mockNextSpawn(createSpawnControl());
     const { runId } = parseTrackedRunStatusResult(
