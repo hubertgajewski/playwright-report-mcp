@@ -234,6 +234,17 @@ describe('buildListTestsCmd', () => {
 describe('list_tests — via MCP client', () => {
   beforeEach(() => spawnSyncMock.mockClear());
 
+  it('advertises an optional discovery timeout in milliseconds', async () => {
+    const { tools } = await client.listTools();
+    const schema = tools.find((tool) => tool.name === 'list_tests')!.inputSchema;
+    expect(schema.required ?? []).not.toContain('timeout');
+    expect(schema.properties?.timeout).toMatchObject({
+      type: 'integer',
+      default: 30_000,
+      description: expect.stringContaining('milliseconds'),
+    });
+  });
+
   it('returns tests parsed from the JSON reporter output', async () => {
     const reporterJson = JSON.stringify({
       suites: [
@@ -263,9 +274,14 @@ describe('list_tests — via MCP client', () => {
     });
   });
 
-  it('passes --grep to Playwright when a tag filter is provided', async () => {
+  it('applies a longer discovery timeout alongside a tag filter', async () => {
     spawnSyncMock.mockReturnValueOnce(spawnSyncResult({ stdout: '{"suites":[]}' }));
-    await client.callTool({ name: 'list_tests', arguments: { tag: '@smoke' } });
+    const result = await client.callTool({
+      name: 'list_tests',
+      arguments: { tag: '@smoke', timeout: 60_000 },
+    });
+    expect(parseListTestsResult(result)).toEqual({ count: 0, tests: [] });
+    expect(spawnSyncMock.mock.calls[0][2]).toMatchObject({ timeout: 60_000 });
     const args = spawnSyncMock.mock.calls[0][1] as string[];
     expect(args).toContain('--grep');
     expect(args).toContain('@smoke');
@@ -278,7 +294,16 @@ describe('list_tests — via MCP client', () => {
     expect((result.content as TextContent[])[0].text).toContain('Failed to spawn Playwright');
   });
 
-  it('surfaces an explicit error when spawnSync times out under the 30s list_tests cap', async () => {
+  it.each([0, -1, 1.5, '5000', null])('rejects timeout %j before discovery', async (timeout) => {
+    const result = await client.callTool({ name: 'list_tests', arguments: { timeout } });
+    expect(result.isError).toBe(true);
+    expect(spawnSyncMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { args: {}, limit: 30_000 },
+    { args: { timeout: 5_000 }, limit: 5_000 },
+  ])('enforces and reports the $limit ms discovery timeout', async ({ args, limit }) => {
     const timeoutError = Object.assign(new Error('spawnSync npx ETIMEDOUT'), { code: 'ETIMEDOUT' });
     spawnSyncMock.mockReturnValueOnce(
       spawnSyncResult({
@@ -289,10 +314,11 @@ describe('list_tests — via MCP client', () => {
         stderr: '',
       })
     );
-    const result = await client.callTool({ name: 'list_tests', arguments: {} });
+    const result = await client.callTool({ name: 'list_tests', arguments: args });
+    expect(spawnSyncMock.mock.calls[0][2]).toMatchObject({ timeout: limit });
     expect(result.isError).toBe(true);
     const text = (result.content as TextContent[])[0].text;
-    expect(text).toContain('exceeded the 30000ms timeout');
+    expect(text).toContain(`exceeded the ${limit}ms timeout`);
     expect(text).not.toContain('Failed to spawn');
   });
 
