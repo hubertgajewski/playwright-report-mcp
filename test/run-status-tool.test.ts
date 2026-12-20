@@ -124,6 +124,41 @@ describe('run_tests — non-blocking status polling', () => {
     expect(JSON.stringify(status)).not.toContain('Running 662 tests');
   });
 
+  it('accepts spaces in unnamed project locations without matching across lines', async () => {
+    const run = mockNextSpawn(createSpawnControl());
+    const { runId } = parseTrackedRunStatusResult(
+      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+    );
+
+    run.child.stdout.write('[2/3] unrelated log\nexample.spec.ts:1:1\n');
+    run.child.stdout.write('[1/3] my tests/example case.spec.ts:9:1 › title\n');
+
+    const status = parseTrackedRunStatusResult(
+      await client.callTool({ name: 'get_run_status', arguments: { runId } })
+    );
+    expect(status.progress).toEqual({ current: 1, total: 3 });
+  });
+
+  it('keeps progress monotonic when the reporter arrives after line output', async () => {
+    const run = mockNextSpawn(createSpawnControl());
+    const { runId } = parseTrackedRunStatusResult(
+      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+    );
+    const poll = async () =>
+      parseTrackedRunStatusResult(
+        await client.callTool({ name: 'get_run_status', arguments: { runId } })
+      );
+
+    run.child.stdout.write('[1/3] example.spec.ts:9:1 › title\n');
+    expect((await poll()).progress).toEqual({ current: 1, total: 3 });
+    run.child.stderr.write(`${runId}[0/3]\n`);
+    expect((await poll()).progress).toEqual({ current: 1, total: 3 });
+    run.child.stdout.write('[3/3] example.spec.ts:9:1 › retry\n');
+    expect((await poll()).progress).toEqual({ current: 1, total: 3 });
+    run.child.stderr.write(`${runId}[1/3]\n${runId}[2/3]\n`);
+    expect((await poll()).progress).toEqual({ current: 2, total: 3 });
+  });
+
   it('counts each test ID only once even when a worker retries before the next test', () => {
     const write = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
     vi.stubEnv('PW_MCP_RUN_ID', 'run-example');

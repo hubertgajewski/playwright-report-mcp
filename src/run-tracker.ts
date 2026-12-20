@@ -14,7 +14,7 @@ const MAX_ACTIVE_RUNS = 4;
 const MAX_TRACKED_RUNS = 50;
 const KILL_ESCALATION_MS = 5_000;
 const PROGRESS_REPORTER = fileURLToPath(new URL('./progress-reporter.js', import.meta.url));
-const LINE_PROGRESS = /(?:^|\n|\x1b\[2K)\[(\d{1,10})\/(\d{1,10})\] (?=\[|\S+:\d)/g;
+const LINE_PROGRESS = /(?:^|\n|\x1b\[2K)\[(\d{1,10})\/(\d{1,10})\] (?=\[|[^\r\n]+:\d+:\d)/g;
 
 type TrackedRunState = 'running' | 'completed' | 'failed' | 'timedOut';
 
@@ -54,18 +54,12 @@ function emptyProgress(): RunProgress {
 
 function progressReader(pattern: RegExp, update: (current: number, total: number) => void) {
   let carry = '';
-  let previous = -1;
-  let expectedTotal: number | undefined;
   return (chunk: Buffer) => {
     const text = carry + chunk.toString();
     for (const match of text.matchAll(pattern)) {
       const current = Number(match[1]);
       const total = Number(match[2]);
-      if (current <= previous || current > total) continue;
-      if (expectedTotal !== undefined && total !== expectedTotal) continue;
-      previous = current;
-      expectedTotal = total;
-      update(current, total);
+      if (current <= total) update(current, total);
     }
     // A split marker can include a run UUID and two 10-digit counts.
     carry = text.slice(-80);
@@ -186,12 +180,17 @@ export class RunTracker {
     }
 
     run.pid = child.pid ?? null;
+    // The two pipes can deliver the reporter's initial zero after a line marker.
+    const updateProgress = (current: number, total: number) => {
+      if (run.progress.total !== null && total !== run.progress.total) return;
+      if (run.progress.current !== null && current <= run.progress.current) return;
+      run.progress = { current, total };
+    };
+
     // Older Playwright versions may only provide line output. Stop parsing it
     // once the reporter starts, since line counts include retry attempts.
     let hasReporter = false;
-    const readLine = progressReader(LINE_PROGRESS, (current, total) => {
-      run.progress = { current, total };
-    });
+    const readLine = progressReader(LINE_PROGRESS, updateProgress);
     child.stdout?.on('data', (chunk) => {
       if (!hasReporter) readLine(chunk);
     });
@@ -200,7 +199,7 @@ export class RunTracker {
       'data',
       progressReader(marker, (current, total) => {
         hasReporter = true;
-        run.progress = { current, total };
+        updateProgress(current, total);
       })
     );
     child.once('error', (e) => {
