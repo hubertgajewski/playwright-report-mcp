@@ -4,5 +4,5 @@ coverage/
 .deep-review-cache/
 test/fixtures/test-results/
 test/fixtures/pw-project/node_modules/
-test/fixtures/pw-project/test-results/
+test/fixtures/pw-project/**/test-results/
 .mcpregistry_*

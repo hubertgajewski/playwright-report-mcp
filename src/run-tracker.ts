@@ -1,5 +1,6 @@
 import { spawn } from 'child_process';
 import { randomUUID } from 'crypto';
+import { fileURLToPath } from 'url';
 import { errorMessage } from './errors.js';
 import {
   readLastReport,
@@ -12,7 +13,9 @@ import {
 const MAX_ACTIVE_RUNS = 4;
 const MAX_TRACKED_RUNS = 50;
 const KILL_ESCALATION_MS = 5_000;
-const PROGRESS_CARRY_LIMIT = 64;
+const PROGRESS_REPORTER = fileURLToPath(new URL('./progress-reporter.js', import.meta.url));
+const LINE_PROGRESS =
+  /(?:^|\n|\x1b\[2K)\[(\d{1,10})\/(\d{1,10})\] (?=[^\r\n]{1,1024}:\d{1,10}:\d{1,10} ›)/g;
 
 type TrackedRunState = 'running' | 'completed' | 'failed' | 'timedOut';
 
@@ -50,16 +53,18 @@ function emptyProgress(): RunProgress {
   return { current: null, total: null };
 }
 
-function parseProgress(text: string): RunProgress | null {
-  const matches = Array.from(text.matchAll(/\[(\d+)\/(\d+)\]/g));
-  const last = matches.at(-1);
-  if (!last) return null;
-  return { current: Number(last[1]), total: Number(last[2]) };
-}
-
-function applyProgress(run: TrackedRun, chunk: unknown) {
-  const parsed = parseProgress(String(chunk));
-  if (parsed) run.progress = parsed;
+function progressReader(pattern: RegExp, update: (current: number, total: number) => void) {
+  let carry = '';
+  return (chunk: Buffer | string) => {
+    const text = carry + chunk.toString();
+    for (const match of text.matchAll(pattern)) {
+      const current = Number(match[1]);
+      const total = Number(match[2]);
+      if (current <= total) update(current, total);
+    }
+    // Keep enough for a split line marker including the project, path and location.
+    carry = text.slice(-1100);
+  };
 }
 
 function terminalProgressFromStats(stats: PwReport['stats'] | null): RunProgress | null {
@@ -145,7 +150,6 @@ export class RunTracker {
     let child: ReturnType<typeof spawn>;
     let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
     let killEscalationHandle: ReturnType<typeof setTimeout> | null = null;
-    let stdoutProgressCarry = '';
 
     const complete = () => {
       if (settled) return;
@@ -160,7 +164,11 @@ export class RunTracker {
     try {
       child = spawn(cmd[0], cmd.slice(1), {
         cwd,
-        env,
+        // PW_TEST_REPORTER appends to the configured reporters. Never replace
+        // a reporter the project already supplies through the same hook.
+        env: env.PW_TEST_REPORTER
+          ? env
+          : { ...env, PW_TEST_REPORTER: PROGRESS_REPORTER, PW_MCP_RUN_ID: run.id },
         detached: process.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -173,12 +181,30 @@ export class RunTracker {
     }
 
     run.pid = child.pid ?? null;
-    child.stdout?.on('data', (chunk) => {
-      const text = stdoutProgressCarry + String(chunk);
-      applyProgress(run, text);
-      stdoutProgressCarry = text.slice(-PROGRESS_CARRY_LIMIT);
+    // The two pipes can deliver the reporter's initial zero after a line marker.
+    const updateProgress = (current: number, total: number) => {
+      if (run.progress.total !== null && total !== run.progress.total) return;
+      if (run.progress.current !== null && current <= run.progress.current) return;
+      run.progress = { current, total };
+    };
+
+    // Older Playwright versions may only provide line output. Stop parsing it
+    // once the reporter starts, since line counts include retry attempts.
+    let hasReporter = false;
+    const readLine = progressReader(LINE_PROGRESS, updateProgress);
+    child.stdout?.setEncoding('utf8').on('data', (chunk) => {
+      if (!hasReporter) readLine(chunk);
     });
-    child.stderr?.resume();
+    const marker = new RegExp(`${run.id}\\[(\\d{1,10})/(\\d{1,10})\\]`, 'g');
+    child.stderr?.on(
+      'data',
+      progressReader(marker, (current, total) => {
+        // Only the first reporter marker can correct an unrelated stdout total.
+        if (!hasReporter && run.progress.total !== total) run.progress = emptyProgress();
+        hasReporter = true;
+        updateProgress(current, total);
+      })
+    );
     child.once('error', (e) => {
       if (timedOut) {
         run.state = 'timedOut';
