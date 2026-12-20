@@ -472,19 +472,24 @@ export function createServer(options: CreateServerOptions = {}) {
       inputSchema: z.object({
         workingDirectory: workingDirectoryField,
         tag: z.string().optional().describe('Filter by tag, e.g. @smoke'),
+        timeout: z
+          .number()
+          .int()
+          .positive()
+          .default(30_000)
+          .describe('Timeout in milliseconds for test discovery. Defaults to 30000.'),
         env: envField,
       }),
     },
-    async ({ workingDirectory, tag, env }) => {
+    async ({ workingDirectory, tag, timeout, env }) => {
       return withWorkingDir(config, workingDirectory, (wd) => {
         const childEnv = validateEnvOverrides(config.allowedEnv, env);
         if ('error' in childEnv) return err(childEnv.error);
 
-        const listTimeout = 30_000;
-        const result = runPlaywright(buildListTestsCmd(tag), wd.dir, listTimeout, childEnv.env);
+        const result = runPlaywright(buildListTestsCmd(tag), wd.dir, timeout, childEnv.env);
         const failure = spawnFailure(
           result,
-          `Listing Playwright tests exceeded the ${listTimeout}ms timeout and was killed.`
+          `Listing Playwright tests exceeded the ${timeout}ms timeout and was killed.`
         );
         if (failure) return failure;
 

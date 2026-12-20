@@ -236,11 +236,20 @@ Returns: the attachment content as text. Binary attachments and files over 1 MB 
 
 Lists all tests with their spec file and tags without running them.
 
-| Input              | Type              | Description                                                                                                 |
-| ------------------ | ----------------- | ----------------------------------------------------------------------------------------------------------- |
-| `workingDirectory` | string (optional) | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`.                                   |
-| `tag`              | string (optional) | Filter by tag, e.g. `@smoke`                                                                                |
-| `env`              | object (optional) | Same allowlisted child-environment map as `run_tests`. See [Environment overrides](#environment-overrides). |
+| Input              | Type               | Description                                                                                                 |
+| ------------------ | ------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `workingDirectory` | string (optional)  | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`.                                   |
+| `tag`              | string (optional)  | Filter by tag, e.g. `@smoke`                                                                                |
+| `timeout`          | integer (optional) | Positive timeout in milliseconds for test discovery. Defaults to `30000` (30 seconds).                      |
+| `env`              | object (optional)  | Same allowlisted child-environment map as `run_tests`. See [Environment overrides](#environment-overrides). |
+
+To allow up to two minutes for discovery in a large project, call `list_tests` with these arguments.
+
+```json
+{ "timeout": 120000 }
+```
+
+If discovery times out, the error includes the effective limit in milliseconds.
 
 ---
 
