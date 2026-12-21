@@ -5,6 +5,7 @@ import {
   ALLOWED_DIRS,
   client,
   deleteReport,
+  FINAL_ERROR_CASES,
   parseRunTestsFailuresResult,
   parseRunTestsResult,
   parseRunTestsSummaryResult,
@@ -17,6 +18,7 @@ import {
   trySymlink,
   writeCustomReport,
   writeDefaultReport,
+  writeReportWithFinalError,
 } from './helpers/mcp.js';
 import type { TextContent } from './helpers/mcp.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -757,50 +759,22 @@ describe('run_tests — response detail', () => {
     expect(full.tests.map((t) => t.file)).toEqual(['tests/generated.spec.ts', '']);
   });
 
-  it('reports the thrown value when a test throws something that is not an Error', async () => {
-    // Playwright serializes non-Error throws as { value: util.inspect(thrown) }, with no message.
-    writeCustomReport({
-      suites: [
-        {
-          title: 'throws.spec.ts',
-          file: 'tests/throws.spec.ts',
-          specs: [
-            {
-              title: 'throws a string',
-              file: 'tests/throws.spec.ts',
-              line: 3,
-              ok: false,
-              tests: [
-                {
-                  projectName: 'Chromium',
-                  status: 'unexpected',
-                  results: [
-                    {
-                      status: 'failed',
-                      duration: 1,
-                      error: { value: "'something failed'" },
-                      attachments: [],
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-        },
-      ],
-      stats: { expected: 0, unexpected: 1, skipped: 0, duration: 1 },
-    });
+  it.each(FINAL_ERROR_CASES)(
+    'reports the final error for $name in failures and full detail',
+    async ({ error, expected }) => {
+      writeReportWithFinalError(error);
 
-    const failures = parseRunTestsFailuresResult(
-      await client.callTool({ name: 'run_tests', arguments: {} })
-    ).failures;
-    expect(failures[0].error).toBe("'something failed'");
+      const failures = parseRunTestsFailuresResult(
+        await client.callTool({ name: 'run_tests', arguments: {} })
+      ).failures;
+      expect(failures[0].error).toBe(expected);
 
-    const full = parseRunTestsResult(
-      await client.callTool({ name: 'run_tests', arguments: { detail: 'full' } })
-    );
-    expect(full.tests[0].results[0].error).toBeNull();
-  });
+      const full = parseRunTestsResult(
+        await client.callTool({ name: 'run_tests', arguments: { detail: 'full' } })
+      );
+      expect(full.tests[0].results[0].error).toBe(expected);
+    }
+  );
 
   it('returns the same failures response when detail "failures" is explicit', async () => {
     const implicit = await client.callTool({ name: 'run_tests', arguments: {} });

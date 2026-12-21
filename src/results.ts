@@ -199,6 +199,11 @@ export function findSpec(
   return null;
 }
 
+/** Playwright sets `message` for thrown Errors and `value` for any other thrown value. */
+export function resultErrorText(result: PwResult | undefined): string | null {
+  return result?.error?.message ?? result?.error?.value ?? null;
+}
+
 export function summarizeReport(report: PwReport, exitCode: number) {
   const specs = collectSpecs(report.suites);
   const summary = specs.map(({ spec: s, file }) => ({
@@ -212,7 +217,7 @@ export function summarizeReport(report: PwReport, exitCode: number) {
         project: t.projectName,
         status: last?.status ?? 'unknown',
         duration: last?.duration ?? 0,
-        error: last?.error?.message ?? null,
+        error: resultErrorText(last),
       };
     }),
   }));
@@ -249,7 +254,7 @@ export function summarizeFailures(report: PwReport, exitCode: number) {
         failures.push({
           ...base,
           status: last?.status ?? 'unknown',
-          error: last?.error?.message ?? last?.error?.value ?? null,
+          error: resultErrorText(last),
         });
       } else if (test.status === 'flaky') {
         flaky.push({ ...base, retries: Math.max(test.results.length - 1, 0) });
