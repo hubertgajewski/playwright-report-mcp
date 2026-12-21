@@ -165,6 +165,20 @@ The opening exchange pins one era for the connection lifetime. A client that pin
 
 The project-scoped tools accept an optional `workingDirectory` parameter — see [Multi-worktree support](#multi-worktree-support). `get_run_status` can use either a `runId` from `run_tests` with `wait: false`, or a `workingDirectory` lookup for the latest tracked run.
 
+### Response formatting
+
+Every tool returns compact, single-line JSON by default. Pass `"pretty": true` to any tool for two-space indentation. Both forms parse to the same data, and whitespace inside string values such as error messages and attachment content is preserved. A non-boolean `pretty` is rejected before the tool runs. Error responses are plain `ERROR: ...` text and are not affected.
+
+Re-serializing recorded responses without indentation reduced response tokens as follows (`o200k_base`, response text only).
+
+| Tool                        | Calls | Pretty tokens | Compact tokens | Reduction |
+| --------------------------- | ----: | ------------: | -------------: | --------: |
+| `list_tests`                |     7 |        28,192 |         19,216 |    31.84% |
+| `get_run_status`            |    48 |        12,794 |          9,153 |    28.46% |
+| `get_failed_tests`          |    58 |       798,440 |        696,886 |    12.72% |
+| `get_test_attachment`       |    19 |        62,687 |         62,515 |     0.27% |
+| `run_tests` (`wait: false`) |     4 |         1,110 |            819 |    26.22% |
+
 ### `run_tests`
 
 Runs the Playwright test suite and returns structured pass/fail results.
@@ -185,7 +199,7 @@ Runs the Playwright test suite and returns structured pass/fail results.
 | `env`              | object (optional)  | String-to-string map merged onto the Playwright child environment. Each key must be listed in `PW_ALLOWED_ENV`. Dangerous and secret names are always rejected. See [Environment overrides](#environment-overrides).                                            |
 | `trace`            | enum (optional)    | Force Playwright tracing mode, overriding `playwright.config.ts`. One of `on`, `off`, `on-first-retry`, `on-all-retries`, `retain-on-failure`, `retain-on-first-failure`, `retain-on-failure-and-retries`.                                                      |
 | `detail`           | enum (optional)    | Foreground response detail: `summary`, `failures`, or `full`. Defaults to `failures`. Ignored when `wait` is `false`. See [Response detail](#response-detail).                                                                                                  |
-| `pretty`           | boolean (optional) | Pretty-print the foreground response with two-space indentation. Defaults to `false` (compact JSON). Ignored when `wait` is `false`.                                                                                                                            |
+| `pretty`           | boolean (optional) | Pretty-print the response with two-space indentation. Defaults to `false` (compact JSON). Applies to foreground and background responses. See [Response formatting](#response-formatting).                                                                      |
 
 Returns: exit code, run stats, and the individual results selected by `detail`, as compact JSON unless `pretty` is `true`.
 
@@ -227,7 +241,7 @@ Returns: exit code, run stats, and the individual results selected by `detail`, 
 
 The example is pretty-printed for readability; the default response is the same data as single-line JSON. Use `get_failed_tests` for attachment paths of failed tests.
 
-> **Breaking change (3.x → next):** a foreground `run_tests` call now returns `failures` as compact JSON instead of a pretty-printed `tests` array for every test. To keep the previous response exactly, pass `"detail": "full", "pretty": true`. Background runs (`wait: false`), `get_run_status`, and the other tools are unchanged.
+> **Breaking change (3.x → next):** a foreground `run_tests` call now returns `failures` instead of a `tests` array for every test, and every tool returns compact JSON instead of pretty-printed JSON. To keep the previous `run_tests` response exactly, pass `"detail": "full", "pretty": true`. Pass `"pretty": true` to the other tools for their previous formatting.
 
 When `wait` is `false`, returns immediately with `runId`, process metadata, compact numeric progress, and current `results.json` status. Poll `get_run_status` with that `runId` until `state` is `completed`, `failed`, or `timedOut`. Polls exclude raw stdout and stderr. The server allows one active tracked run per working directory, caps active tracked runs globally, and keeps a bounded history of recent terminal runs, so very old `runId` values can expire.
 
@@ -235,10 +249,11 @@ When `wait` is `false`, returns immediately with `runId`, process metadata, comp
 
 Returns the current status for a non-blocking run started by `run_tests` with `wait: false`.
 
-| Input              | Type              | Description                                                                                                                                                        |
-| ------------------ | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `runId`            | string (optional) | Run identifier returned by `run_tests wait=false`. When present, this selects a specific tracked run.                                                              |
-| `workingDirectory` | string (optional) | When `runId` is omitted, returns the latest tracked run for that directory, or `idle` if no match. When supplied with `runId`, it must match that run's directory. |
+| Input              | Type               | Description                                                                                                                                                        |
+| ------------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `runId`            | string (optional)  | Run identifier returned by `run_tests wait=false`. When present, this selects a specific tracked run.                                                              |
+| `workingDirectory` | string (optional)  | When `runId` is omitted, returns the latest tracked run for that directory, or `idle` if no match. When supplied with `runId`, it must match that run's directory. |
+| `pretty`           | boolean (optional) | Pretty-print the response with two-space indentation. Defaults to `false`. See [Response formatting](#response-formatting).                                        |
 
 If both fields are omitted, `workingDirectory` defaults to `"."`. If no run is tracked for the resolved directory, the tool returns `state: "idle"` plus `results.json` metadata and last parsed stats when readable. It does not process-scan for external `npx playwright test` commands that were not started through this MCP server.
 
@@ -256,9 +271,10 @@ If your environment already sets `PW_TEST_REPORTER` or Playwright lacks that hoo
 
 Returns failed tests from the last run with error messages and attachment paths. Does not re-run tests — reads the existing `results.json`.
 
-| Input              | Type              | Description                                                               |
-| ------------------ | ----------------- | ------------------------------------------------------------------------- |
-| `workingDirectory` | string (optional) | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`. |
+| Input              | Type               | Description                                                                                                                 |
+| ------------------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `workingDirectory` | string (optional)  | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`.                                                   |
+| `pretty`           | boolean (optional) | Pretty-print the response with two-space indentation. Defaults to `false`. See [Response formatting](#response-formatting). |
 
 Returns: failed test count, titles, file paths, per-project status, error messages, and attachment paths. As with `run_tests`, `error` falls back to the thrown value when a test throws something that is not an `Error`, and is `null` when there is neither.
 
@@ -266,11 +282,12 @@ Returns: failed test count, titles, file paths, per-project status, error messag
 
 Reads the content of a named text attachment for a specific test from the last run.
 
-| Input              | Type              | Description                                                               |
-| ------------------ | ----------------- | ------------------------------------------------------------------------- |
-| `workingDirectory` | string (optional) | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`. |
-| `testTitle`        | string            | Exact test title as shown in the report                                   |
-| `attachmentName`   | string            | Attachment name, e.g. `error-context`, `ai-diagnosis`, `page-html`        |
+| Input              | Type               | Description                                                                                                                 |
+| ------------------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `workingDirectory` | string (optional)  | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`.                                                   |
+| `testTitle`        | string             | Exact test title as shown in the report                                                                                     |
+| `attachmentName`   | string             | Attachment name, e.g. `error-context`, `ai-diagnosis`, `page-html`                                                          |
+| `pretty`           | boolean (optional) | Pretty-print the response with two-space indentation. Defaults to `false`. See [Response formatting](#response-formatting). |
 
 Returns: the attachment content as text. Binary attachments and files over 1 MB are rejected with an error. Attachment paths recorded in `results.json` that escape `workingDirectory` (via `..` or absolute paths pointing elsewhere) are refused.
 
@@ -278,12 +295,13 @@ Returns: the attachment content as text. Binary attachments and files over 1 MB 
 
 Lists all tests with their spec file and tags without running them.
 
-| Input              | Type               | Description                                                                                                 |
-| ------------------ | ------------------ | ----------------------------------------------------------------------------------------------------------- |
-| `workingDirectory` | string (optional)  | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`.                                   |
-| `tag`              | string (optional)  | Filter by tag, e.g. `@smoke`                                                                                |
-| `timeout`          | integer (optional) | Positive timeout in milliseconds for test discovery. Defaults to `30000` (30 seconds).                      |
-| `env`              | object (optional)  | Same allowlisted child-environment map as `run_tests`. See [Environment overrides](#environment-overrides). |
+| Input              | Type               | Description                                                                                                                 |
+| ------------------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `workingDirectory` | string (optional)  | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`.                                                   |
+| `tag`              | string (optional)  | Filter by tag, e.g. `@smoke`                                                                                                |
+| `timeout`          | integer (optional) | Positive timeout in milliseconds for test discovery. Defaults to `30000` (30 seconds).                                      |
+| `env`              | object (optional)  | Same allowlisted child-environment map as `run_tests`. See [Environment overrides](#environment-overrides).                 |
+| `pretty`           | boolean (optional) | Pretty-print the response with two-space indentation. Defaults to `false`. See [Response formatting](#response-formatting). |
 
 To allow up to two minutes for discovery in a large project, call `list_tests` with these arguments.
 
