@@ -502,30 +502,25 @@ export function createServer(options: CreateServerOptions = {}) {
         const report = readReportOrError(config, wd.dir, LAST_REPORT_MESSAGES);
         if (!report.ok) return report.response;
 
-        const failed = collectSpecs(report.report.suites)
-          .filter(({ spec }) => !spec.ok)
-          .map(({ spec, file }) => ({
-            title: spec.title,
-            file,
-            failures: spec.tests
-              .filter((t) => {
-                const s = t.results.at(-1)?.status;
-                return s === 'failed' || s === 'timedOut';
-              })
-              .map((t) => {
-                const last = t.results.at(-1);
-                const error = resultErrorText(last);
-                return {
-                  project: t.projectName,
-                  status: last?.status,
-                  error:
-                    detail === 'brief' && error !== null ? stripVTControlCharacters(error) : error,
-                  attachments: last?.attachments.map(({ name, path }) =>
-                    detail === 'full' ? { name, path } : { name }
-                  ),
-                };
-              }),
-          }));
+        const failed = collectSpecs(report.report.suites).flatMap(({ spec, file }) => {
+          // The per-project outcome distinguishes expected failures and unexpected passes.
+          const failures = spec.tests
+            .filter((test) => test.status === 'unexpected')
+            .map((test) => {
+              const last = test.results.at(-1);
+              const error = resultErrorText(last);
+              return {
+                project: test.projectName,
+                status: last?.status ?? 'unknown',
+                error:
+                  detail === 'brief' && error !== null ? stripVTControlCharacters(error) : error,
+                attachments: (last?.attachments ?? []).map(({ name, path }) =>
+                  detail === 'full' ? { name, path } : { name }
+                ),
+              };
+            });
+          return failures.length === 0 ? [] : [{ title: spec.title, file, failures }];
+        });
 
         return ok({ failedCount: failed.length, tests: failed }, pretty);
       });

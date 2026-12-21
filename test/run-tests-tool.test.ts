@@ -6,6 +6,7 @@ import {
   client,
   deleteReport,
   FINAL_ERROR_CASES,
+  parseFailedTestsResult,
   parseRunTestsFailuresResult,
   parseRunTestsResult,
   parseRunTestsSummaryResult,
@@ -742,6 +743,52 @@ describe('run_tests — response detail', () => {
         },
       ],
     });
+  });
+
+  it.each([false, true])('keeps saved and live failures in sync (reverse=%s)', async (reverse) => {
+    const report = structuredClone(outcomeReport);
+    const spec = report.suites[0].suites[0].specs[0];
+    const [passes, timesOut] = spec.tests;
+    const expectedFailure = {
+      ...passes,
+      projectName: 'expected failure',
+      results: [{ status: 'failed', duration: 1, attachments: [] }],
+    };
+    const secondFailure = { ...timesOut, projectName: 'also times out' };
+    spec.tests = [passes, expectedFailure, timesOut, secondFailure];
+    if (reverse) spec.tests.reverse();
+    // Playwright copies the first project's ok flag into the merged spec.
+    spec.ok = !reverse;
+    writeCustomReport(report);
+    spawnSyncMock
+      .mockReturnValueOnce(spawnSyncResult({ status: 1 }))
+      .mockReturnValueOnce(spawnSyncResult({ status: 1 }));
+
+    const live = parseRunTestsFailuresResult(
+      await client.callTool({ name: 'run_tests', arguments: {} })
+    );
+    const full = parseRunTestsResult(
+      await client.callTool({ name: 'run_tests', arguments: { detail: 'full' } })
+    );
+    const expected = live.failures.map(({ title, project, status }) => ({
+      title,
+      project,
+      status,
+    }));
+    expect(expected).toHaveLength(4);
+    expect(full.tests.find(({ title }) => title === spec.title)?.ok).toBe(false);
+    for (const detail of ['brief', 'full']) {
+      const saved = parseFailedTestsResult(
+        await client.callTool({ name: 'get_failed_tests', arguments: { detail } })
+      );
+      expect(saved.failedCount).toBe(3);
+      expect(
+        saved.tests.flatMap(({ title, failures }) =>
+          failures.map(({ project, status }) => ({ title, project, status }))
+        )
+      ).toEqual(expected);
+      expect(saved.tests.find(({ title }) => title === spec.title)?.failures).toHaveLength(2);
+    }
   });
 
   it("reports each test's own file and line, while full detail keeps the suite file", async () => {
