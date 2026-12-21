@@ -302,9 +302,13 @@ Reads the content of a named text attachment for a specific test from the last r
 | `workingDirectory` | string (optional)  | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`.                                                   |
 | `testTitle`        | string             | Exact test title as shown in the report                                                                                     |
 | `attachmentName`   | string             | Attachment name, e.g. `error-context`, `ai-diagnosis`, `page-html`                                                          |
+| `project`          | string (optional)  | Playwright project name, as in the `project` field of `get_failed_tests`                                                    |
+| `file`             | string (optional)  | Spec file, as in the `file` field of `get_failed_tests`                                                                     |
 | `pretty`           | boolean (optional) | Pretty-print the response with two-space indentation. Defaults to `false`. See [Response formatting](#response-formatting). |
 
-Returns: the attachment content as text. Binary attachments and files over 1 MB are rejected with an error. Attachment paths recorded in `results.json` that escape `workingDirectory` (via `..` or absolute paths pointing elsewhere) are refused.
+Returns: the test title, the `project` and `file` the attachment belongs to, the attachment name, and its content as text. Binary attachments and files over 1 MB are rejected with an error. Attachment paths recorded in `results.json` that escape `workingDirectory` (via `..` or absolute paths pointing elsewhere) are refused.
+
+When more than one project or spec file has a matching attachment, the tool returns an ambiguity error instead of picking one. The error lists up to 10 matches and counts the rest. An attachment the tool cannot return (binary, oversized, unreadable, or outside `workingDirectory`) never makes a request ambiguous. When none can be returned, the error explains why the first one was refused. Pass `project`, `file`, or both to select a single attachment. A `project` or `file` that matches nothing returns a not-found error.
 
 ### `list_tests`
 
@@ -519,6 +523,10 @@ The `--list` output format may have changed in your version of Playwright. Open 
 **`Attachment "..." is binary and cannot be returned as text`**
 
 `screenshot` and `video` attachments are binary files. Call `get_failed_tests` with `"detail": "full"` to get their paths and open them directly if needed.
+
+**`Attachment "..." for test "..." is ambiguous`**
+
+Several projects or spec files produced an attachment with this name for the same test title. Pass the `project` and `file` values from `get_failed_tests` to `get_test_attachment`. If two matches share the same project and file, for example when one test saves two attachments with the same name, give the tests or attachments unique names.
 
 **`Attachment "..." is too large to return inline`**
 

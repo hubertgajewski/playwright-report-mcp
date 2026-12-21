@@ -1,6 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { spawnSync } from 'child_process';
-import { readFileSync } from 'fs';
+import { closeSync, constants, fstatSync, openSync } from 'fs';
+import { readUpTo } from './bounded-read.js';
 import { stripVTControlCharacters } from 'node:util';
 import { z } from 'zod';
 import { loadConfig, type ServerConfig } from './config.js';
@@ -11,7 +12,6 @@ import { resolveContainedRealPath, resolveWorkingDir } from './path-policy.js';
 import {
   buildListTestsCmd,
   collectSpecs,
-  findSpec,
   parseListJson,
   readLastReportResult,
   resultErrorText,
@@ -40,8 +40,86 @@ function err(message: string) {
   return { content: [{ type: 'text' as const, text: `ERROR: ${message}` }], isError: true };
 }
 
+const MAX_ATTACHMENT_BYTES = 1_000_000;
+// Bounds the get_test_attachment ambiguity error; the total count is always reported.
+const MAX_LISTED_MATCHES = 10;
+
 function assertNever(value: never): never {
   throw new Error(`Unhandled case: ${String(value)}`);
+}
+
+// O_NOFOLLOW refuses a final path component that became a symlink after the
+// containment check; O_NONBLOCK keeps a FIFO from hanging the open. Neither
+// flag exists on Windows.
+const ATTACHMENT_OPEN_FLAGS =
+  constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+
+/**
+ * Decide whether get_test_attachment could return one attachment. Returns
+ * null when the file is missing, an open descriptor when it is readable text,
+ * or the error the caller would see when it is refused. The caller reads
+ * the descriptor without reopening the path, so the file that passed the
+ * checks is the file that is read, and must close it.
+ */
+function checkAttachment(
+  dir: string,
+  name: string,
+  contentType: string,
+  path: string
+): { ok: true; fd: number } | { ok: false; error: string } | null {
+  const refuse = (error: string) => ({ ok: false as const, error });
+  // A binary attachment is reported as binary even when its path is also refused.
+  const binary = contentType.startsWith('text/')
+    ? null
+    : `Attachment "${name}" is binary (${contentType}) and cannot be returned as text.`;
+
+  const resolved = resolveContainedRealPath(dir, path);
+  if (resolved.ok === false) {
+    switch (resolved.reason) {
+      case 'missing':
+        return null;
+      case 'escaped':
+        return refuse(
+          binary ?? `Attachment "${name}" path "${path}" escapes workingDirectory "${dir}".`
+        );
+      case 'symlink':
+        return refuse(
+          binary ??
+            `Attachment "${name}" path "${path}" resolves via symlink to "${resolved.realPath}", which escapes workingDirectory "${dir}".`
+        );
+      case 'unreadable':
+        return refuse(
+          binary ?? `Attachment "${name}" path "${path}" cannot be opened (${resolved.code}).`
+        );
+      default:
+        return assertNever(resolved);
+    }
+  }
+  if (binary) return refuse(binary);
+
+  let fd: number;
+  try {
+    fd = openSync(resolved.path, ATTACHMENT_OPEN_FLAGS);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return null;
+    return refuse(`Attachment "${name}" path "${path}" cannot be opened (${code ?? 'unknown'}).`);
+  }
+  let error: string | null;
+  try {
+    const stat = fstatSync(fd);
+    error = !stat.isFile()
+      ? `Attachment "${name}" path "${path}" is not a regular file.`
+      : stat.size > MAX_ATTACHMENT_BYTES
+        ? `Attachment "${name}" is too large to return inline (${stat.size} bytes).`
+        : null;
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    error = `Attachment "${name}" path "${path}" cannot be opened (${code ?? 'unknown'}).`;
+  }
+  if (error === null) return { ok: true, fd };
+  closeSync(fd);
+  return refuse(error);
 }
 
 type ToolResult = ReturnType<typeof ok> | ReturnType<typeof err>;
@@ -113,6 +191,8 @@ function specPathError(
       return err('spec path must be within the project directory');
     case 'missing':
       return err(`spec path was not found: "${spec}"`);
+    case 'unreadable':
+      return err(`spec path cannot be accessed (${specPath.code}): "${spec}"`);
     case 'symlink':
       return err(
         `spec path "${spec}" resolves via symlink to "${specPath.realPath}", which escapes workingDirectory "${wdDir}".`
@@ -440,67 +520,137 @@ export function createServer(options: CreateServerOptions = {}) {
   server.registerTool(
     'get_test_attachment',
     {
-      description: 'Read the content of a named attachment for a specific test from the last run.',
+      description:
+        'Read the content of a named attachment for a specific test from the last run. Returns an ambiguity error listing up to 10 matches, plus a count of the rest, when several projects or files match; pass project and/or file to select one.',
       inputSchema: z.object({
         workingDirectory: workingDirectoryField,
         testTitle: z.string().describe('Exact test title as shown in the report'),
         attachmentName: z.string().describe('Attachment name, e.g. "AI diagnosis", "DOM"'),
+        project: z
+          .string()
+          .optional()
+          .describe(
+            'Playwright project name, as in the "project" field of get_failed_tests. Selects one match when several projects have a matching attachment; combine with file if needed.'
+          ),
+        file: z
+          .string()
+          .optional()
+          .describe(
+            'Spec file, as in the "file" field of get_failed_tests. Selects one match when tests in several files share the title; combine with project if needed.'
+          ),
         pretty: prettyField,
       }),
     },
-    async ({ workingDirectory, testTitle, attachmentName, pretty }) => {
+    async ({ workingDirectory, testTitle, attachmentName, project, file, pretty }) => {
       return withWorkingDir(config, workingDirectory, (wd) => {
         const report = readReportOrError(config, wd.dir, LAST_REPORT_MESSAGES);
         if (!report.ok) return report.response;
 
-        const match = findSpec(report.report.suites, (spec) => spec.title === testTitle);
-        if (!match) return err(`Test not found in last report: "${testTitle}"`);
+        const specs = collectSpecs(report.report.suites).filter(
+          (s) => s.spec.title === testTitle && (file === undefined || s.file === file)
+        );
+        if (specs.length === 0)
+          return err(
+            `Test not found in last report: "${testTitle}"` +
+              (file === undefined ? '' : ` in file "${file}"`)
+          );
 
-        for (const test of match.spec.tests) {
-          const result = test.results.at(-1);
-          if (!result) continue;
-          const attachment = result.attachments.find((a) => a.name === attachmentName);
-          if (!attachment?.path) continue;
-          if (!attachment.contentType.startsWith('text/'))
-            return err(
-              `Attachment "${attachmentName}" is binary (${attachment.contentType}) and cannot be returned as text.`
-            );
-
-          const attachmentPath = resolveContainedRealPath(wd.dir, attachment.path);
-          if (attachmentPath.ok === false) {
-            switch (attachmentPath.reason) {
-              case 'escaped':
-                return err(
-                  `Attachment "${attachmentName}" path "${attachment.path}" escapes workingDirectory "${wd.dir}".`
-                );
-              case 'symlink':
-                return err(
-                  `Attachment "${attachmentName}" path "${attachment.path}" resolves via symlink to "${attachmentPath.realPath}", which escapes workingDirectory "${wd.dir}".`
-                );
-              case 'missing':
+        // Check every match before choosing one, so a request that fits more
+        // than one project or file fails loudly instead of returning whichever
+        // attachment comes first in the report. A match counts only once it has
+        // actually been read; one that is refused or fails mid-read never makes
+        // the request ambiguous. Two successful reads settle ambiguity, so later
+        // matches are only checked, not read, and at most two files are read.
+        const readable: Array<{ project: string; file: string }> = [];
+        const filesByProject = new Map<string, Set<string>>();
+        let indistinguishable = false;
+        let content: Buffer | null = null;
+        let reads = 0;
+        let firstRejection: string | null = null;
+        for (const { spec, file: specFile } of specs) {
+          for (const test of spec.tests) {
+            if (project !== undefined && test.projectName !== project) continue;
+            // A result can hold several attachments with the same name.
+            for (const attachment of test.results.at(-1)?.attachments ?? []) {
+              if (attachment.name !== attachmentName || !attachment.path) continue;
+              const check = checkAttachment(
+                wd.dir,
+                attachmentName,
+                attachment.contentType,
+                attachment.path
+              );
+              if (check === null) continue;
+              if (!check.ok) {
+                firstRejection ??= check.error;
                 continue;
-              default:
-                return assertNever(attachmentPath);
+              }
+              if (reads < 2) {
+                let read: Buffer | null;
+                try {
+                  read = readUpTo(check.fd, MAX_ATTACHMENT_BYTES);
+                } catch (e) {
+                  const code = (e as NodeJS.ErrnoException).code ?? 'unknown';
+                  firstRejection ??= `Attachment "${attachmentName}" path "${attachment.path}" cannot be read (${code}).`;
+                  continue;
+                } finally {
+                  closeSync(check.fd);
+                }
+                // The file grew past the limit after its size was checked.
+                if (read === null) {
+                  firstRejection ??= `Attachment "${attachmentName}" is too large to return inline (more than ${MAX_ATTACHMENT_BYTES} bytes).`;
+                  continue;
+                }
+                reads++;
+                content ??= read;
+              } else {
+                closeSync(check.fd);
+              }
+              readable.push({ project: test.projectName, file: specFile });
+              const files = filesByProject.get(test.projectName) ?? new Set<string>();
+              if (files.has(specFile)) indistinguishable = true;
+              filesByProject.set(test.projectName, files.add(specFile));
             }
-          }
-
-          const MAX_BYTES = 1_000_000;
-          if (attachmentPath.stat.size > MAX_BYTES)
-            return err(
-              `Attachment "${attachmentName}" is too large to return inline (${attachmentPath.stat.size} bytes).`
-            );
-          try {
-            return ok(
-              { testTitle, attachmentName, content: readFileSync(attachmentPath.path, 'utf8') },
-              pretty
-            );
-          } catch {
-            // The attachment can disappear between stat and read; fall
-            // through to the stable "not found" response below.
           }
         }
 
-        return err(`Attachment "${attachmentName}" not found for test "${testTitle}".`);
+        // With nothing readable, report the first refusal in report order.
+        if (content === null) {
+          if (firstRejection) return err(firstRejection);
+          const selectorText = [
+            ...(project === undefined ? [] : [`project "${project}"`]),
+            ...(file === undefined ? [] : [`file "${file}"`]),
+          ].join(', ');
+          return err(
+            `Attachment "${attachmentName}" not found for test "${testTitle}"` +
+              (selectorText ? ` (${selectorText}).` : '.')
+          );
+        }
+        if (readable.length > 1) {
+          const listed = readable
+            .slice(0, MAX_LISTED_MATCHES)
+            .map((c) => `project "${c.project}" in file "${c.file}"`)
+            .join('; ');
+          const omitted = readable.length - MAX_LISTED_MATCHES;
+          return err(
+            `Attachment "${attachmentName}" for test "${testTitle}" is ambiguous: ` +
+              `${readable.length} matches (${listed}${omitted > 0 ? `; ...and ${omitted} more` : ''}). ` +
+              (indistinguishable
+                ? 'Some matches share the same project and file, so project and file cannot select one; give the tests or attachments unique names.'
+                : 'Pass project and/or file to select one.')
+          );
+        }
+
+        const [match] = readable;
+        return ok(
+          {
+            testTitle,
+            project: match.project,
+            file: match.file,
+            attachmentName,
+            content: content.toString('utf8'),
+          },
+          pretty
+        );
       });
     }
   );

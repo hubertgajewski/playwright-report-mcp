@@ -188,17 +188,6 @@ export function collectSpecs(
   return Array.from(walkSuiteSpecs(suites, filePath));
 }
 
-export function findSpec(
-  suites: PwSuite[],
-  predicate: (spec: PwSpec, file: string) => boolean,
-  filePath = ''
-): { spec: PwSpec; file: string } | null {
-  for (const item of walkSuiteSpecs(suites, filePath)) {
-    if (predicate(item.spec, item.file)) return item;
-  }
-  return null;
-}
-
 /** Playwright sets `message` for thrown Errors and `value` for any other thrown value. */
 export function resultErrorText(result: PwResult | undefined): string | null {
   return result?.error?.message ?? result?.error?.value ?? null;

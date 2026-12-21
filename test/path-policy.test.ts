@@ -1,8 +1,16 @@
-import { mkdtempSync, rmSync, unlinkSync } from 'fs';
+import {
+  accessSync,
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
-import { isInside } from '../src/path-policy.js';
+import { isInside, resolveContainedRealPath } from '../src/path-policy.js';
 import {
   ALLOWED_DIRS,
   client,
@@ -42,6 +50,49 @@ describe('isInside — segment-level containment', () => {
 
   it('rejects a fully disjoint path', () => {
     expect(isInside('/a/b', '/c/d')).toBe(false);
+  });
+});
+
+describe('resolveContainedRealPath — missing versus inaccessible', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pw-report-mcp-access-'));
+  const blockedDir = join(root, 'blocked');
+  const blockedFile = join(blockedDir, 'file.txt');
+
+  beforeAll(() => {
+    mkdirSync(blockedDir);
+    writeFileSync(blockedFile, 'hidden');
+    writeFileSync(join(root, 'plain.txt'), 'plain');
+    chmodSync(blockedDir, 0o000);
+  });
+
+  afterAll(() => {
+    chmodSync(blockedDir, 0o755);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('reports a file that does not exist as missing', () => {
+    expect(resolveContainedRealPath(root, 'absent.txt')).toMatchObject({ reason: 'missing' });
+  });
+
+  it('reports a path through a regular file as missing', () => {
+    expect(resolveContainedRealPath(root, 'plain.txt/child')).toMatchObject({
+      reason: 'missing',
+    });
+  });
+
+  it('reports a file inside an unsearchable directory as unreadable, not missing', () => {
+    try {
+      accessSync(blockedFile);
+      console.warn('[test] permissions not enforced for this user — skipping');
+      return;
+    } catch {
+      // expected: the directory cannot be searched
+    }
+    expect(resolveContainedRealPath(root, 'blocked/file.txt')).toMatchObject({
+      ok: false,
+      reason: 'unreadable',
+      code: 'EACCES',
+    });
   });
 });
 
