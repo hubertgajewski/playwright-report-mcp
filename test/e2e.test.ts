@@ -7,7 +7,7 @@
  * browser is not present in the local browser cache.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, assert, beforeAll, describe, expect, it } from 'vitest';
 import {
   Client,
   ProtocolErrorCode,
@@ -20,6 +20,7 @@ import { homedir } from 'os';
 import { join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import pkg from '../package.json' with { type: 'json' };
+import type { FailedTestsResult } from './helpers/mcp.js';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const PW_PROJECT = resolve(__dirname, 'fixtures/pw-project');
@@ -286,32 +287,34 @@ describe.skipIf(SKIP)('MCP server e2e — fixture Playwright project', () => {
       });
     });
 
-    describe('get_failed_tests', () => {
-      it('surfaces the deliberately failing spec', async () => {
-        const data = parseResult(
-          await client.callTool({ name: 'get_failed_tests', arguments: {} })
-        );
-        expect(data.failedCount).toBeGreaterThan(0);
-        const failing = (data.tests as Array<{ title: string }>).find((t) =>
-          t.title.includes('deliberately fails')
-        );
-        expect(failing).toBeDefined();
-      });
+    async function getFailingAttachment(args: { detail?: 'full'; pretty?: boolean }) {
+      const data: FailedTestsResult = parseResult(
+        await client.callTool({ name: 'get_failed_tests', arguments: args })
+      );
+      expect(data.failedCount).toBeGreaterThan(0);
+      const failing = data.tests.find((t) => t.title === 'deliberately fails with attachment');
+      assert.isDefined(failing);
+      const attachment = failing.failures[0].attachments.find((a) => a.name === 'error-details');
+      assert.isDefined(attachment);
+      return { testTitle: failing.title, attachment };
+    }
+
+    it('returns the saved attachment path with full detail', async () => {
+      const { attachment } = await getFailingAttachment({ detail: 'full', pretty: true });
+      expect(attachment.path).toBeTruthy();
     });
 
-    describe('get_test_attachment', () => {
-      it('reads the text file attached to the failing spec', async () => {
-        const data = parseResult(
-          await client.callTool({
-            name: 'get_test_attachment',
-            arguments: {
-              testTitle: 'deliberately fails with attachment',
-              attachmentName: 'error-details',
-            },
-          })
-        );
-        expect(data.content).toContain('deliberately fails');
-      });
+    it('retrieves a text attachment by title and name from the default get_failed_tests response', async () => {
+      const { testTitle, attachment } = await getFailingAttachment({});
+      expect(attachment).toEqual({ name: 'error-details' });
+
+      const result = parseResult(
+        await client.callTool({
+          name: 'get_test_attachment',
+          arguments: { testTitle, attachmentName: attachment.name },
+        })
+      );
+      expect(result.content).toContain('deliberately fails');
     });
 
     // Runs AFTER get_failed_tests and get_test_attachment to avoid overwriting

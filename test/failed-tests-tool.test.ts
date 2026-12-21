@@ -4,6 +4,7 @@ import {
   FINAL_ERROR_CASES,
   parseFailedTestsResult,
   setupMcpClient,
+  suites,
   writeCustomReport,
   writeDefaultReport,
   writeReportWithFinalError,
@@ -31,22 +32,31 @@ describe('get_failed_tests', () => {
     expect(data.tests[0].failures[0].error).toContain('Login failed');
   });
 
-  it('includes attachment metadata', () => {
-    const attachments = data.tests[0].failures[0].attachments;
-    expect(attachments).toHaveLength(1);
-    expect(attachments[0].name).toBe('diagnosis');
-  });
-});
-
-describe('get_failed_tests — final error', () => {
-  afterEach(() => writeDefaultReport());
-
-  it.each(FINAL_ERROR_CASES)('reports the final error for $name', async ({ error, expected }) => {
-    writeReportWithFinalError(error);
-    const data = parseFailedTestsResult(
-      await client.callTool({ name: 'get_failed_tests', arguments: {} })
+  it('returns attachment names without paths by default and in explicit brief mode', async () => {
+    expect(data.tests[0].file).toBe('tests/auth.spec.ts');
+    expect(data.tests[0].failures[0]).toMatchObject({ project: 'Chromium', status: 'failed' });
+    expect(data.tests[0].failures[0].attachments).toEqual([{ name: 'diagnosis' }]);
+    const brief = parseFailedTestsResult(
+      await client.callTool({ name: 'get_failed_tests', arguments: { detail: 'brief' } })
     );
-    expect(data.tests[0].failures[0].error).toBe(expected);
+    expect(brief).toEqual(data);
+  });
+
+  it('returns the original attachment path in full mode', async () => {
+    const full = parseFailedTestsResult(
+      await client.callTool({ name: 'get_failed_tests', arguments: { detail: 'full' } })
+    );
+    const { name, path } = suites[0].specs[1].tests[0].results[0].attachments[0];
+    expect(full.tests[0].failures[0].attachments).toEqual([{ name, path }]);
+  });
+
+  it('rejects unsupported detail levels', async () => {
+    const result = await client.callTool({
+      name: 'get_failed_tests',
+      arguments: { detail: 'summary' },
+    });
+    expect(result.isError).toBe(true);
+    expect((result.content as TextContent[])[0].text).toContain('detail');
   });
 });
 
@@ -92,11 +102,42 @@ describe('get_failed_tests — invalid report', () => {
   });
 });
 
-describe('get_failed_tests — edge cases', () => {
+describe.each(['brief', 'full'])('get_failed_tests — %s detail', (detail) => {
   afterEach(() => writeDefaultReport());
 
+  async function getFailures() {
+    return parseFailedTestsResult(
+      await client.callTool({ name: 'get_failed_tests', arguments: { detail } })
+    );
+  }
+
+  it('returns an empty list for an empty report', async () => {
+    writeCustomReport({
+      suites: [],
+      stats: { expected: 0, unexpected: 0, skipped: 0, duration: 0 },
+    });
+    expect(await getFailures()).toEqual({ failedCount: 0, tests: [] });
+  });
+
+  it.each(['message', 'value'])('preserves diagnostic text in error.%s', async (field) => {
+    const formatted =
+      'Expected: \x1b[32m42\x1b[39m\nReceived: \x1b[31m0\x1b[0m\n    at tests/x.spec.ts:3:9';
+    writeReportWithFinalError({ [field]: formatted });
+    const data = await getFailures();
+    expect(data.tests[0].failures[0].error).toBe(
+      detail === 'full' ? formatted : 'Expected: 42\nReceived: 0\n    at tests/x.spec.ts:3:9'
+    );
+  });
+
+  it.each(FINAL_ERROR_CASES)('reports the final error for $name', async ({ error, expected }) => {
+    writeReportWithFinalError(error);
+    const data = await getFailures();
+    expect(data.failedCount).toBe(1);
+    expect(data.tests[0].failures[0].attachments).toEqual([]);
+    expect(data.tests[0].failures[0].error).toBe(expected);
+  });
+
   it('returns null error when the failing result has no error object', async () => {
-    // Exercises the `?? null` fallback in the failure-to-error mapping.
     writeCustomReport({
       suites: [
         {
@@ -112,7 +153,7 @@ describe('get_failed_tests — edge cases', () => {
                 {
                   projectName: 'Chromium',
                   status: 'unexpected',
-                  results: [{ status: 'failed', duration: 10, attachments: [] }],
+                  results: [{ status: 'failed', duration: 10 }],
                 },
               ],
             },
@@ -121,9 +162,8 @@ describe('get_failed_tests — edge cases', () => {
       ],
       stats: { expected: 0, unexpected: 1, skipped: 0, duration: 10 },
     });
-    const data = parseFailedTestsResult(
-      await client.callTool({ name: 'get_failed_tests', arguments: {} })
-    );
+    const data = await getFailures();
+    expect(data.tests[0].failures[0].attachments).toEqual([]);
     expect(data.tests[0].failures[0].error).toBeNull();
   });
 
@@ -146,9 +186,7 @@ describe('get_failed_tests — edge cases', () => {
       ],
       stats: { expected: 0, unexpected: 1, skipped: 0, duration: 0 },
     });
-    const data = parseFailedTestsResult(
-      await client.callTool({ name: 'get_failed_tests', arguments: {} })
-    );
+    const data = await getFailures();
     expect(data.failedCount).toBe(1);
     expect(data.tests[0].failures).toEqual([]);
   });

@@ -239,9 +239,9 @@ Returns: exit code, run stats, and the individual results selected by `detail`, 
 }
 ```
 
-The example is pretty-printed for readability; the default response is the same data as single-line JSON. Use `get_failed_tests` for attachment paths of failed tests.
+The example is pretty-printed for readability. The default response contains the same data as single-line JSON. For attachment paths, call `get_failed_tests` with `"detail": "full"`.
 
-> **Breaking change (3.x → next):** a foreground `run_tests` call now returns `failures` instead of a `tests` array for every test, and every tool returns compact JSON instead of pretty-printed JSON. To keep the previous `run_tests` response exactly, pass `"detail": "full", "pretty": true`. Pass `"pretty": true` to the other tools for their previous formatting.
+> **Breaking change (3.x → next):** Foreground `run_tests` now returns `failures` instead of a `tests` array by default. `get_failed_tests` omits attachment paths and strips ANSI formatting. All tools return compact JSON. For 3.x output, pass `{ "detail": "full", "pretty": true }` to either tool and `{ "pretty": true }` to the others.
 
 When `wait` is `false`, returns immediately with `runId`, process metadata, compact numeric progress, and current `results.json` status. Poll `get_run_status` with that `runId` until `state` is `completed`, `failed`, or `timedOut`. Polls exclude raw stdout and stderr. The server allows one active tracked run per working directory, caps active tracked runs globally, and keeps a bounded history of recent terminal runs, so very old `runId` values can expire.
 
@@ -269,14 +269,15 @@ If your environment already sets `PW_TEST_REPORTER` or Playwright lacks that hoo
 
 ### `get_failed_tests`
 
-Returns failed tests from the last run with error messages and attachment paths. Does not re-run tests — reads the existing `results.json`.
+Reads failed tests from the existing `results.json` without re-running tests.
 
 | Input              | Type               | Description                                                                                                                 |
 | ------------------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------- |
 | `workingDirectory` | string (optional)  | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`.                                                   |
+| `detail`           | enum (optional)    | `brief` (default) strips ANSI codes and omits attachment paths. `full` keeps original errors and available paths.           |
 | `pretty`           | boolean (optional) | Pretty-print the response with two-space indentation. Defaults to `false`. See [Response formatting](#response-formatting). |
 
-Returns: failed test count, titles, file paths, per-project status, error messages, and attachment paths. As with `run_tests`, `error` falls back to the thrown value when a test throws something that is not an `Error`, and is `null` when there is neither.
+Returns the failed test count, titles, file paths, per-project status, error messages, and attachment names. As with `run_tests`, `error` falls back to the thrown value when a test throws something that is not an `Error`, and is `null` when there is neither.
 
 ### `get_test_attachment`
 
@@ -503,11 +504,11 @@ The `--list` output format may have changed in your version of Playwright. Open 
 
 **`Attachment "..." is binary and cannot be returned as text`**
 
-`screenshot` and `video` attachments are binary files. Use `get_failed_tests` to get attachment paths and open them directly if needed.
+`screenshot` and `video` attachments are binary files. Call `get_failed_tests` with `"detail": "full"` to get their paths and open them directly if needed.
 
 **`Attachment "..." is too large to return inline`**
 
-The attachment exceeds 1 MB. Read the file directly from the path returned by `get_failed_tests`.
+The attachment exceeds 1 MB. Call `get_failed_tests` with `"detail": "full"` and read the file directly from the returned path.
 
 ---
 
