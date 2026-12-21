@@ -21,6 +21,8 @@ const ResultSchema = z.object({
   error: z
     .object({
       message: z.string().optional(),
+      // Set instead of `message` when a test throws something that is not an Error.
+      value: z.string().optional(),
     })
     .optional(),
   attachments: z.array(AttachmentSchema).default([]),
@@ -216,6 +218,61 @@ export function summarizeReport(report: PwReport, exitCode: number) {
   }));
 
   return { exitCode, stats: report.stats, tests: summary };
+}
+
+export const RUN_TESTS_DETAIL_LEVELS = ['summary', 'failures', 'full'] as const;
+export type RunTestsDetail = (typeof RUN_TESTS_DETAIL_LEVELS)[number];
+
+/**
+ * Classify by Playwright's per-test outcome (`test.status`), not the final
+ * attempt status: an expected failure (`test.fail()`) ends in `failed` but is
+ * `expected`, an unexpected pass ends in `passed` but is `unexpected`, and a
+ * recovered retry ends in `passed` but is `flaky`.
+ */
+export function summarizeFailures(report: PwReport, exitCode: number) {
+  type TestRef = { title: string; file: string; line: number; project: string };
+  const failures: Array<TestRef & { status: string; error: string | null }> = [];
+  const flaky: Array<TestRef & { retries: number }> = [];
+
+  // Use spec.file, not the enclosing suite's file: `line` is the spec's own
+  // location, which can be in a helper file that declares the test.
+  for (const { spec } of walkSuiteSpecs(report.suites)) {
+    for (const test of spec.tests) {
+      const base = {
+        title: spec.title,
+        file: spec.file,
+        line: spec.line,
+        project: test.projectName,
+      };
+      if (test.status === 'unexpected') {
+        const last = test.results.at(-1);
+        failures.push({
+          ...base,
+          status: last?.status ?? 'unknown',
+          error: last?.error?.message ?? last?.error?.value ?? null,
+        });
+      } else if (test.status === 'flaky') {
+        flaky.push({ ...base, retries: Math.max(test.results.length - 1, 0) });
+      }
+    }
+  }
+
+  return { exitCode, stats: report.stats, failures, ...(flaky.length > 0 ? { flaky } : {}) };
+}
+
+export function summarizeRunReport(report: PwReport, exitCode: number, detail: RunTestsDetail) {
+  switch (detail) {
+    case 'summary':
+      return { exitCode, stats: report.stats };
+    case 'failures':
+      return summarizeFailures(report, exitCode);
+    case 'full':
+      return summarizeReport(report, exitCode);
+    default: {
+      const unhandled: never = detail;
+      throw new Error(`Unhandled run_tests detail: ${String(unhandled)}`);
+    }
+  }
 }
 
 export function resultsFileStatus(

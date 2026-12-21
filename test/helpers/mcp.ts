@@ -307,6 +307,27 @@ const RunTestsResultSchema = z.object({
   ),
 });
 
+const RunTestsSummaryResultSchema = z
+  .object({
+    exitCode: z.number(),
+    stats: ToolStatsSchema,
+  })
+  .strict();
+
+const RunTestsTestRefSchema = z.object({
+  title: z.string(),
+  file: z.string(),
+  line: z.number(),
+  project: z.string(),
+});
+
+const RunTestsFailuresResultSchema = RunTestsSummaryResultSchema.extend({
+  failures: z.array(
+    RunTestsTestRefSchema.extend({ status: z.string(), error: z.string().nullable() }).strict()
+  ),
+  flaky: z.array(RunTestsTestRefSchema.extend({ retries: z.number() }).strict()).optional(),
+});
+
 const FailedTestsResultSchema = z.object({
   failedCount: z.number(),
   tests: z.array(
@@ -350,6 +371,8 @@ const ListTestsResultSchema = z.object({
 export type RunStatusResult = z.infer<typeof RunStatusResultSchema>;
 export type TrackedRunStatusResult = z.infer<typeof TrackedRunStatusResultSchema>;
 export type RunTestsResult = z.infer<typeof RunTestsResultSchema>;
+export type RunTestsSummaryResult = z.infer<typeof RunTestsSummaryResultSchema>;
+export type RunTestsFailuresResult = z.infer<typeof RunTestsFailuresResultSchema>;
 export type FailedTestsResult = z.infer<typeof FailedTestsResultSchema>;
 export type AttachmentResult = z.infer<typeof AttachmentResultSchema>;
 export type ListTestsResult = z.infer<typeof ListTestsResultSchema>;
@@ -374,6 +397,14 @@ export function parseTrackedRunStatusResult(result: Awaited<ReturnType<Client['c
 
 export function parseRunTestsResult(result: Awaited<ReturnType<Client['callTool']>>) {
   return parseToolResult(result, RunTestsResultSchema);
+}
+
+export function parseRunTestsSummaryResult(result: Awaited<ReturnType<Client['callTool']>>) {
+  return parseToolResult(result, RunTestsSummaryResultSchema);
+}
+
+export function parseRunTestsFailuresResult(result: Awaited<ReturnType<Client['callTool']>>) {
+  return parseToolResult(result, RunTestsFailuresResultSchema);
 }
 
 export function parseFailedTestsResult(result: Awaited<ReturnType<Client['callTool']>>) {

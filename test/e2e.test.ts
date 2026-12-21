@@ -278,9 +278,11 @@ describe.skipIf(SKIP)('MCP server e2e — fixture Playwright project', () => {
         });
       });
 
-      it('returns a test list that includes at least one failing spec', () => {
-        const failing = (runData.tests as Array<{ ok: boolean }>).filter((t) => !t.ok);
-        expect(failing.length).toBeGreaterThan(0);
+      it('returns the deliberately failing spec in the default failures list', () => {
+        const failures = runData.failures as Array<{ title: string; line: number; error: string }>;
+        const failing = failures.find((f) => f.title.includes('deliberately fails'));
+        expect(failing).toMatchObject({ line: expect.any(Number), error: expect.any(String) });
+        expect(runData).not.toHaveProperty('tests');
       });
     });
 
@@ -319,11 +321,12 @@ describe.skipIf(SKIP)('MCP server e2e — fixture Playwright project', () => {
         const data = parseResult(
           await client.callTool({
             name: 'run_tests',
-            arguments: { spec: 'tests/homepage.spec.ts', timeout: 120_000 },
+            arguments: { spec: 'tests/homepage.spec.ts', timeout: 120_000, detail: 'full' },
           })
         );
         expect(typeof data.exitCode).toBe('number');
         expect(data.stats).toBeDefined();
+        expect((data.tests as unknown[]).length).toBeGreaterThan(0);
       }, 60_000);
     });
   });
