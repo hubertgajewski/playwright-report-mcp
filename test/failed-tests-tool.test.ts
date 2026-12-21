@@ -1,10 +1,12 @@
 import {
   client,
   deleteReport,
+  FINAL_ERROR_CASES,
   parseFailedTestsResult,
   setupMcpClient,
   writeCustomReport,
   writeDefaultReport,
+  writeReportWithFinalError,
 } from './helpers/mcp.js';
 import type { TextContent } from './helpers/mcp.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -33,6 +35,18 @@ describe('get_failed_tests', () => {
     const attachments = data.tests[0].failures[0].attachments;
     expect(attachments).toHaveLength(1);
     expect(attachments[0].name).toBe('diagnosis');
+  });
+});
+
+describe('get_failed_tests — final error', () => {
+  afterEach(() => writeDefaultReport());
+
+  it.each(FINAL_ERROR_CASES)('reports the final error for $name', async ({ error, expected }) => {
+    writeReportWithFinalError(error);
+    const data = parseFailedTestsResult(
+      await client.callTool({ name: 'get_failed_tests', arguments: {} })
+    );
+    expect(data.tests[0].failures[0].error).toBe(expected);
   });
 });
 

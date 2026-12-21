@@ -13,6 +13,7 @@ import {
   findSpec,
   parseListJson,
   readLastReportResult,
+  resultErrorText,
   RUN_TESTS_DETAIL_LEVELS,
   summarizeRunReport,
   type PwReport,
@@ -403,7 +404,7 @@ export function createServer(options: CreateServerOptions = {}) {
                 return {
                   project: t.projectName,
                   status: last?.status,
-                  error: last?.error?.message ?? null,
+                  error: resultErrorText(last),
                   attachments: last?.attachments.map((a) => ({ name: a.name, path: a.path })),
                 };
               }),

@@ -191,7 +191,7 @@ Returns: exit code, run stats, and the individual results selected by `detail`, 
 
 #### Response detail
 
-`failures` selects tests by Playwright's own test outcome (`expected`, `unexpected`, `flaky`, `skipped`), so an expected failure (`test.fail()`) is not reported as a failure, an unexpected pass is, and a test that passes on retry is listed as flaky. Each entry's `file` and `line` are the test's own declaration. `full` lists the final attempt for every test and project. `stats` contains Playwright's `expected`, `unexpected`, `flaky` (when reported), `skipped`, and `duration` counts; other report statistics fields are not included.
+`failures` selects tests by Playwright's own test outcome (`expected`, `unexpected`, `flaky`, `skipped`), so an expected failure (`test.fail()`) is not reported as a failure, an unexpected pass is, and a test that passes on retry is listed as flaky. Each entry's `file` and `line` are the test's own declaration. `full` lists the final attempt for every test and project. In both, `error` is the thrown `Error`'s message or, when a test throws something that is not an `Error` (e.g. `throw 'boom'`), Playwright's string rendering of that value; it is `null` when the attempt has neither. `stats` contains Playwright's `expected`, `unexpected`, `flaky` (when reported), `skipped`, and `duration` counts; other report statistics fields are not included.
 
 | `detail`             | Response                                                                                                                                                                                                                                                                                                                                                                        |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -260,7 +260,7 @@ Returns failed tests from the last run with error messages and attachment paths.
 | ------------------ | ----------------- | ------------------------------------------------------------------------- |
 | `workingDirectory` | string (optional) | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`. |
 
-Returns: failed test count, titles, file paths, per-project status, error messages, and attachment paths.
+Returns: failed test count, titles, file paths, per-project status, error messages, and attachment paths. As with `run_tests`, `error` falls back to the thrown value when a test throws something that is not an `Error`, and is `null` when there is neither.
 
 ### `get_test_attachment`
 

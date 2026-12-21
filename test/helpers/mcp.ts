@@ -180,6 +180,52 @@ export function writeCustomReport(report: unknown) {
   writeFileSync(resultsFile, JSON.stringify(report));
 }
 
+/**
+ * Final-attempt `error` shapes from Playwright's JSON reporter: `message` for a
+ * thrown Error, `value` (util.inspect of the thrown value) for anything else.
+ */
+export const FINAL_ERROR_CASES = [
+  {
+    name: 'a non-Error throw',
+    error: { value: "'something failed'" },
+    expected: "'something failed'",
+  },
+  {
+    name: 'both message and value',
+    error: { message: 'Expected 1 element, received 0', value: "'ignored'" },
+    expected: 'Expected 1 element, received 0',
+  },
+  { name: 'neither message nor value', error: {}, expected: null },
+] as const;
+
+/** Writes a report with one unexpected failing test whose final attempt carries `error`. */
+export function writeReportWithFinalError(error: Record<string, string>) {
+  writeCustomReport({
+    suites: [
+      {
+        title: 'throws.spec.ts',
+        file: 'tests/throws.spec.ts',
+        specs: [
+          {
+            title: 'throws',
+            file: 'tests/throws.spec.ts',
+            line: 3,
+            ok: false,
+            tests: [
+              {
+                projectName: 'Chromium',
+                status: 'unexpected',
+                results: [{ status: 'failed', duration: 1, error, attachments: [] }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    stats: { expected: 0, unexpected: 1, skipped: 0, duration: 1 },
+  });
+}
+
 export function markReportUpdatedAfter(startedAt: string) {
   const startedAtMs = Date.parse(startedAt);
   if (Number.isNaN(startedAtMs)) throw new Error(`Invalid startedAt timestamp: ${startedAt}`);
