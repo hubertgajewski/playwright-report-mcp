@@ -424,6 +424,7 @@ const ListTestsResultSchema = z.object({
     z.object({
       title: z.string(),
       file: z.string(),
+      suites: z.array(z.string()),
       tags: z.array(z.string()),
     })
   ),

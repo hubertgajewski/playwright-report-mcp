@@ -47,7 +47,7 @@ type SuiteSchemaOutput<TSpec, THasTitle extends boolean> = {
   file?: string;
   specs: TSpec[];
   suites?: Array<SuiteSchemaOutput<TSpec, THasTitle>>;
-} & (THasTitle extends true ? { title: string } : {});
+} & (THasTitle extends true ? { title: string } : { title?: string });
 
 function createSuiteSchema<TSpecSchema extends z.ZodType, THasTitle extends boolean>(
   specSchema: TSpecSchema,
@@ -56,9 +56,8 @@ function createSuiteSchema<TSpecSchema extends z.ZodType, THasTitle extends bool
   type SuiteOutput = SuiteSchemaOutput<z.infer<TSpecSchema>, THasTitle>;
   let suiteSchema: z.ZodType<SuiteOutput>;
   suiteSchema = z.lazy(() => {
-    const titleShape = includeTitle ? { title: z.string() } : {};
     return z.object({
-      ...titleShape,
+      title: includeTitle ? z.string() : z.string().optional(),
       file: z.string().optional(),
       specs: z.array(specSchema).default([]),
       suites: z.array(suiteSchema).optional(),
@@ -121,6 +120,7 @@ export type ReadLastReportResult =
   | { ok: false; reason: 'invalid'; path: string; error: string };
 
 interface SuiteNode<TSpec> {
+  title?: string;
   file?: string;
   specs?: TSpec[];
   suites?: Array<SuiteNode<TSpec>>;
@@ -159,23 +159,31 @@ export function readLastReport(config: ResultsPathConfig, dir: string): PwReport
   return result.ok ? result.report : null;
 }
 
+/**
+ * Yields each spec with its file and the titles of its enclosing `describe`
+ * suites, outermost first. Top-level suites are Playwright's per-file suites,
+ * so their titles (the file path) are not part of `suites`.
+ */
 function* walkSuiteSpecs<TSpec>(
   suites: Array<SuiteNode<TSpec>>,
   filePath = ''
-): Generator<{ spec: TSpec; file: string }> {
-  const stack = suites.map((suite) => ({ suite, filePath })).reverse();
+): Generator<{ spec: TSpec; file: string; suites: string[] }> {
+  const stack = suites
+    .map((suite) => ({ suite, filePath, titlePath: null as string[] | null }))
+    .reverse();
 
   while (stack.length > 0) {
-    const { suite, filePath: inheritedFile } = stack.pop()!;
+    const { suite, filePath: inheritedFile, titlePath: parentPath } = stack.pop()!;
     const file = suite.file ?? inheritedFile;
+    const titlePath = parentPath === null ? [] : [...parentPath, suite.title ?? ''];
     const nestedSuites = suite.suites ?? [];
 
     for (const spec of suite.specs ?? []) {
-      yield { spec, file };
+      yield { spec, file, suites: titlePath };
     }
 
     for (let i = nestedSuites.length - 1; i >= 0; i--) {
-      stack.push({ suite: nestedSuites[i], filePath: file });
+      stack.push({ suite: nestedSuites[i], filePath: file, titlePath });
     }
   }
 }
@@ -185,7 +193,7 @@ export function collectSpecs(
   suites: PwSuite[],
   filePath = ''
 ): Array<{ spec: PwSpec; file: string }> {
-  return Array.from(walkSuiteSpecs(suites, filePath));
+  return Array.from(walkSuiteSpecs(suites, filePath), ({ spec, file }) => ({ spec, file }));
 }
 
 /** Playwright sets `message` for thrown Errors and `value` for any other thrown value. */
@@ -326,25 +334,34 @@ function extractJsonObject(stdout: string): string {
   throw new Error('Playwright --list output had unbalanced JSON braces.');
 }
 
+export interface ListedTest {
+  title: string;
+  file: string;
+  /** Enclosing `describe` titles, outermost first; empty for top-level tests. */
+  suites: string[];
+  tags: string[];
+}
+
 /**
- * Parse `npx playwright test --list --reporter=json` stdout into a deduplicated
- * list of tests with @-prefixed tags. Dotenv/warning lines before or after the
- * JSON body are tolerated; malformed or missing JSON throws.
+ * Parse `npx playwright test --list --reporter=json` stdout into a list of
+ * logical tests with @-prefixed tags, one entry per test across projects.
+ * Dotenv/warning lines before or after the JSON body are tolerated; malformed
+ * or missing JSON throws.
  */
-export function parseListJson(
-  stdout: string
-): Array<{ title: string; file: string; tags: string[] }> {
+export function parseListJson(stdout: string): ListedTest[] {
   const parsed: unknown = JSON.parse(extractJsonObject(stdout));
   const report = ListReportSchema.parse(parsed);
 
+  // Tests generated in a loop share file, line and title, so the suite path is
+  // what tells them apart. Repeats of the same key are per-project copies.
   const seen = new Set<string>();
-  const tests: Array<{ title: string; file: string; tags: string[] }> = [];
-  for (const { spec, file } of walkSuiteSpecs(report.suites)) {
-    const key = `${file}::${spec.line}::${spec.title}`;
+  const tests: ListedTest[] = [];
+  for (const { spec, file, suites } of walkSuiteSpecs(report.suites)) {
+    const key = JSON.stringify([file, spec.line, suites, spec.title]);
     if (seen.has(key)) continue;
     seen.add(key);
     const tags = (spec.tags ?? []).map((t) => (t.startsWith('@') ? t : `@${t}`));
-    tests.push({ title: spec.title, file, tags });
+    tests.push({ title: spec.title, file, suites, tags });
   }
   return tests;
 }
