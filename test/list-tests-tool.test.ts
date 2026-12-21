@@ -35,6 +35,7 @@ describe('parseListJson — tag extraction', () => {
       {
         title: 'home page loads',
         file: 'tests/nav.spec.ts',
+        suites: [],
         tags: ['@smoke', '@regression'],
       },
     ]);
@@ -62,6 +63,74 @@ describe('parseListJson — tag extraction', () => {
     expect(tests[0].tags).toEqual(['@smoke']);
   });
 
+  // Shape of Playwright --list output for a test declared inside
+  // `for (const state of ['signed in', 'signed out']) test.describe(state, ...)`,
+  // with one file suite and one spec copy per configured project.
+  it.each([[['chromium']], [['chromium', 'firefox', 'webkit']]])(
+    'keeps same-location tests from distinct suites once each for projects %j',
+    (projects) => {
+      const loopSuite = (title: string) => ({
+        title,
+        file: 'collision.spec.js',
+        line: 3,
+        specs: projects.map((projectName) => ({
+          title: 'opens donate page',
+          file: 'collision.spec.js',
+          line: 4,
+          tags: [],
+          tests: [{ projectName, results: [] }],
+        })),
+      });
+      const input = JSON.stringify({
+        suites: projects.map(() => ({
+          title: 'collision.spec.js',
+          file: 'collision.spec.js',
+          specs: [],
+          suites: [loopSuite('signed in'), loopSuite('signed out')],
+        })),
+      });
+      expect(parseListJson(input)).toEqual([
+        { title: 'opens donate page', file: 'collision.spec.js', suites: ['signed in'], tags: [] },
+        { title: 'opens donate page', file: 'collision.spec.js', suites: ['signed out'], tags: [] },
+      ]);
+    }
+  );
+
+  it('reports the full nested suite hierarchy for identically titled tests', () => {
+    const leaf = (title: string, line: number) => ({
+      title,
+      file: 'tests/a.spec.ts',
+      line,
+      specs: [
+        {
+          title: 'works',
+          file: 'tests/a.spec.ts',
+          line: 9,
+          tags: [],
+          tests: [{ projectName: 'Chromium', results: [] }],
+        },
+      ],
+    });
+    const input = JSON.stringify({
+      suites: [
+        {
+          title: 'tests/a.spec.ts',
+          file: 'tests/a.spec.ts',
+          specs: [],
+          suites: [
+            { title: 'outer', specs: [], suites: [leaf('inner', 2), leaf('other', 5)] },
+            { title: 'outer › inner', specs: [], suites: [leaf('x', 7)] },
+          ],
+        },
+      ],
+    });
+    expect(parseListJson(input).map((t) => t.suites)).toEqual([
+      ['outer', 'inner'],
+      ['outer', 'other'],
+      ['outer › inner', 'x'],
+    ]);
+  });
+
   it('flattens tags from nested suites', () => {
     const input = JSON.stringify({
       suites: [
@@ -87,7 +156,9 @@ describe('parseListJson — tag extraction', () => {
       ],
     });
     const tests = parseListJson(input);
-    expect(tests).toEqual([{ title: 'menu opens', file: 'tests/nav.spec.ts', tags: ['@smoke'] }]);
+    expect(tests).toEqual([
+      { title: 'menu opens', file: 'tests/nav.spec.ts', suites: ['navigation'], tags: ['@smoke'] },
+    ]);
   });
 
   it('returns an empty tags array when a spec has no tags', () => {
@@ -109,7 +180,7 @@ describe('parseListJson — tag extraction', () => {
       ],
     });
     const tests = parseListJson(input);
-    expect(tests).toEqual([{ title: 'untagged', file: 'tests/x.spec.ts', tags: [] }]);
+    expect(tests).toEqual([{ title: 'untagged', file: 'tests/x.spec.ts', suites: [], tags: [] }]);
   });
 
   it('ignores leading non-JSON stdout pollution', () => {
@@ -203,6 +274,7 @@ describe('parseListJson — tag extraction', () => {
       {
         title: 'renders {placeholder} and "quoted" text',
         file: 'tests/x.spec.ts',
+        suites: [],
         tags: ['@smoke'],
       },
     ]);
@@ -270,6 +342,7 @@ describe('list_tests — via MCP client', () => {
     expect(data.tests[0]).toEqual({
       title: 'home loads',
       file: 'tests/nav.spec.ts',
+      suites: [],
       tags: ['@smoke'],
     });
   });
@@ -373,7 +446,7 @@ describe('parseListJson — tag normalization edge cases', () => {
       ],
     });
     expect(parseListJson(input)).toEqual([
-      { title: 'already prefixed', file: 'tests/x.spec.ts', tags: ['@smoke'] },
+      { title: 'already prefixed', file: 'tests/x.spec.ts', suites: [], tags: ['@smoke'] },
     ]);
   });
 
@@ -395,7 +468,7 @@ describe('parseListJson — tag normalization edge cases', () => {
       ],
     });
     expect(parseListJson(input)).toEqual([
-      { title: 'no tags field', file: 'tests/x.spec.ts', tags: [] },
+      { title: 'no tags field', file: 'tests/x.spec.ts', suites: [], tags: [] },
     ]);
   });
 });

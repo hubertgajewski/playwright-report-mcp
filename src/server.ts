@@ -13,6 +13,7 @@ import {
   buildListTestsCmd,
   collectSpecs,
   parseListJson,
+  type ListedTest,
   readLastReportResult,
   resultErrorText,
   RUN_TESTS_DETAIL_LEVELS,
@@ -673,7 +674,8 @@ export function createServer(options: CreateServerOptions = {}) {
   server.registerTool(
     'list_tests',
     {
-      description: 'List all tests with their spec file and tags without running them.',
+      description:
+        'List all tests with their spec file, enclosing describe suites, and tags without running them.',
       inputSchema: z.object({
         workingDirectory: workingDirectoryField,
         tag: z.string().optional().describe('Filter by tag, e.g. @smoke'),
@@ -700,7 +702,7 @@ export function createServer(options: CreateServerOptions = {}) {
         if (failure) return failure;
 
         const stdout = result.stdout ?? '';
-        let tests: Array<{ title: string; file: string; tags: string[] }>;
+        let tests: ListedTest[];
         try {
           tests = parseListJson(stdout);
         } catch (e) {

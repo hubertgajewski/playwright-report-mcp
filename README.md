@@ -337,7 +337,7 @@ When more than one project or spec file has a matching attachment, the tool retu
 
 ### `list_tests`
 
-Lists all tests with their spec file and tags without running them.
+Lists all tests with their spec file, enclosing `describe` suites, and tags without running them.
 
 | Input              | Type               | Description                                                                                                                 |
 | ------------------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------- |
@@ -346,6 +346,18 @@ Lists all tests with their spec file and tags without running them.
 | `timeout`          | integer (optional) | Positive timeout in milliseconds for test discovery. Defaults to `30000` (30 seconds).                                      |
 | `env`              | object (optional)  | Same allowlisted child-environment map as `run_tests`. See [Environment overrides](#environment-overrides).                 |
 | `pretty`           | boolean (optional) | Pretty-print the response with two-space indentation. Defaults to `false`. See [Response formatting](#response-formatting). |
+
+Returns `count` and a `tests` array. Each entry has `title`, `file`, `suites`, and `tags`. `suites` lists the titles of the enclosing `describe` blocks, outermost first, and is empty for top-level tests. Tests that share a title, such as tests declared in a loop over `describe` blocks, are distinguished by `suites`. A test configured for several Playwright projects is listed once.
+
+```json
+{
+  "count": 2,
+  "tests": [
+    { "title": "opens donate page", "file": "donate.spec.ts", "suites": ["signed in"], "tags": [] },
+    { "title": "opens donate page", "file": "donate.spec.ts", "suites": ["signed out"], "tags": [] }
+  ]
+}
+```
 
 To allow up to two minutes for discovery in a large project, call `list_tests` with these arguments.
 
