@@ -183,23 +183,23 @@ Re-serializing recorded responses without indentation reduced response tokens as
 
 Runs the Playwright test suite and returns structured pass/fail results.
 
-| Input              | Type               | Description                                                                                                                                                                                                                                                     |
-| ------------------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `workingDirectory` | string (optional)  | Playwright project directory. Absolute or relative to the MCP server launch directory. Defaults to `"."`. Must be under `PW_ALLOWED_DIRS` — see [Multi-worktree support](#multi-worktree-support).                                                              |
-| `spec`             | string (optional)  | Spec file path relative to the project directory, e.g. `tests/login.spec.ts`. Must stay within the project directory.                                                                                                                                           |
-| `browser`          | enum (optional)    | `Chromium`, `Firefox`, `Webkit`, `Mobile Chrome`, `Mobile Safari`                                                                                                                                                                                               |
-| `tag`              | string (optional)  | Tag filter, e.g. `@smoke`                                                                                                                                                                                                                                       |
-| `timeout`          | integer (optional) | Timeout in milliseconds for the whole test run. Defaults to `300000` (5 min). Use a larger value for long suites or a smaller one to fail fast. When the run is killed by this timeout, the tool returns an explicit error rather than a generic non-zero exit. |
-| `wait`             | boolean (optional) | Wait for completion before returning. Defaults to `true`. Set to `false` to start a background run and poll it with `get_run_status`.                                                                                                                           |
-| `updateSnapshots`  | enum (optional)    | Update snapshot baselines. One of `all`, `changed`, `missing`, `none`. Playwright's default is `missing`; `changed` updates differing + missing. Omit to leave existing baselines alone.                                                                        |
-| `headed`           | boolean (optional) | Run with a visible browser window. Omitting or setting `false` leaves `playwright.config.ts` intact — Playwright has no `--no-headed` flag, so `false` does not force headless when the config sets headed.                                                     |
-| `workers`          | integer (optional) | Number of parallel workers. Positive integer only; the `"50%"` string form is not yet supported.                                                                                                                                                                |
-| `retries`          | integer (optional) | Maximum retry count for flaky tests. `0` explicitly disables retries; omit to use the project's config.                                                                                                                                                         |
-| `maxFailures`      | integer (optional) | Stop the run after this many failures. Positive integer.                                                                                                                                                                                                        |
-| `env`              | object (optional)  | String-to-string map merged onto the Playwright child environment. Each key must be listed in `PW_ALLOWED_ENV`. Dangerous and secret names are always rejected. See [Environment overrides](#environment-overrides).                                            |
-| `trace`            | enum (optional)    | Force Playwright tracing mode, overriding `playwright.config.ts`. One of `on`, `off`, `on-first-retry`, `on-all-retries`, `retain-on-failure`, `retain-on-first-failure`, `retain-on-failure-and-retries`.                                                      |
-| `detail`           | enum (optional)    | Foreground response detail: `summary`, `failures`, or `full`. Defaults to `failures`. Ignored when `wait` is `false`. See [Response detail](#response-detail).                                                                                                  |
-| `pretty`           | boolean (optional) | Pretty-print the response with two-space indentation. Defaults to `false` (compact JSON). Applies to foreground and background responses. See [Response formatting](#response-formatting).                                                                      |
+| Input              | Type               | Description                                                                                                                                                                                                                                                                                                                        |
+| ------------------ | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workingDirectory` | string (optional)  | Playwright project directory. Absolute or relative to the MCP server launch directory. Defaults to `"."`. Must be under `PW_ALLOWED_DIRS` — see [Multi-worktree support](#multi-worktree-support).                                                                                                                                 |
+| `spec`             | string (optional)  | Spec file path relative to the project directory, e.g. `tests/login.spec.ts`. Must stay within the project directory.                                                                                                                                                                                                              |
+| `browser`          | enum (optional)    | `Chromium`, `Firefox`, `Webkit`, `Mobile Chrome`, `Mobile Safari`                                                                                                                                                                                                                                                                  |
+| `tag`              | string (optional)  | Tag filter, e.g. `@smoke`                                                                                                                                                                                                                                                                                                          |
+| `timeout`          | integer (optional) | Timeout in milliseconds for the whole test run. Defaults to `300000` (5 min). Use a larger value for long suites or a smaller one to fail fast. When the run is killed by this timeout, the tool returns an explicit error rather than a generic non-zero exit.                                                                    |
+| `wait`             | boolean (optional) | Wait for completion before returning. Defaults to `true`. Set to `false` to start a background run and poll it with `get_run_status`.                                                                                                                                                                                              |
+| `updateSnapshots`  | enum (optional)    | Update snapshot baselines. One of `all`, `changed`, `missing`, `none`. Playwright's default is `missing`; `changed` updates differing + missing. Omit to leave existing baselines alone.                                                                                                                                           |
+| `headed`           | boolean (optional) | Run with a visible browser window. Omitting or setting `false` leaves `playwright.config.ts` intact — Playwright has no `--no-headed` flag, so `false` does not force headless when the config sets headed.                                                                                                                        |
+| `workers`          | integer (optional) | Number of parallel workers. Positive integer only; the `"50%"` string form is not yet supported.                                                                                                                                                                                                                                   |
+| `retries`          | integer (optional) | Maximum retry count for flaky tests. `0` explicitly disables retries; omit to use the project's config.                                                                                                                                                                                                                            |
+| `maxFailures`      | integer (optional) | Stop the run after this many failures. Positive integer.                                                                                                                                                                                                                                                                           |
+| `env`              | object (optional)  | String-to-string map merged onto the Playwright child environment. Each key must be listed in `PW_ALLOWED_ENV`. Dangerous and secret names are always rejected. See [Environment overrides](#environment-overrides).                                                                                                               |
+| `trace`            | enum (optional)    | Force Playwright tracing mode, overriding `playwright.config.ts`. One of `on`, `off`, `on-first-retry`, `on-all-retries`, `retain-on-failure`, `retain-on-first-failure`, `retain-on-failure-and-retries`.                                                                                                                         |
+| `detail`           | enum (optional)    | Response detail. Foreground: `summary`, `failures` (default), or `full` — see [Response detail](#response-detail). Background (`wait: false`): `progress` (default) or `full` — see [Background launch](#background-launch). `progress` is rejected for foreground runs; `summary` and `failures` are ignored for background runs. |
+| `pretty`           | boolean (optional) | Pretty-print the response with two-space indentation. Defaults to `false` (compact JSON). Applies to foreground and background responses. See [Response formatting](#response-formatting).                                                                                                                                         |
 
 Returns: exit code, run stats, and the individual results selected by `detail`, as compact JSON unless `pretty` is `true`.
 
@@ -241,9 +241,34 @@ Returns: exit code, run stats, and the individual results selected by `detail`, 
 
 The example is pretty-printed for readability. The default response contains the same data as single-line JSON. For attachment paths, call `get_failed_tests` with `"detail": "full"`.
 
-> **Breaking change (3.x → next):** Foreground `run_tests` now returns `failures` instead of a `tests` array by default. `get_failed_tests` omits attachment paths and strips ANSI formatting. `get_run_status` returns only progress fields (see [Status detail](#status-detail)). All tools return compact JSON. For 3.x output, pass `{ "detail": "full", "pretty": true }` to `run_tests`, `get_failed_tests`, or `get_run_status`, and `{ "pretty": true }` to the others.
+> **Breaking change (3.x → next):** Foreground `run_tests` now returns `failures` instead of a `tests` array by default. Background `run_tests` (`wait: false`) and `get_run_status` return only progress fields (see [Status detail](#status-detail)). `get_failed_tests` omits attachment paths and strips ANSI formatting. All tools return compact JSON. For 3.x output, pass `{ "detail": "full", "pretty": true }` to `run_tests` (foreground or background), `get_failed_tests`, or `get_run_status`, and `{ "pretty": true }` to the others.
 
-When `wait` is `false`, returns immediately with the full status: `runId`, process metadata, compact numeric progress, and current `results.json` status. Poll `get_run_status` with that `runId` until `state` is `completed`, `failed`, or `timedOut`. Polls exclude raw stdout and stderr. The server allows one active tracked run per working directory, caps active tracked runs globally, and keeps a bounded history of recent terminal runs, so very old `runId` values can expire.
+#### Background launch
+
+When `wait` is `false`, returns immediately with the same fields as a `get_run_status` poll of the new run at the same `detail` (see [Status detail](#status-detail)). The default `progress` response contains `runId`, `state`, `elapsedMs`, `progress`, `exitCode`, `error`, and `stats`, plus `signal` only when set:
+
+```json
+{
+  "runId": "run-example",
+  "state": "running",
+  "elapsedMs": 3,
+  "progress": { "current": null, "total": null },
+  "exitCode": null,
+  "error": null,
+  "stats": null
+}
+```
+
+Pass `"detail": "full"` for process metadata, timestamps, `timeoutMs`, `command`, `envKeys`, and `results.json` status, or call `get_run_status` with `"detail": "full"` at any time. A launch that cannot start (invalid input, an active run in the same directory, or the active-run limit) returns the same `ERROR: ...` text for every `detail`.
+
+Tokens per background launch response (`o200k_base`):
+
+| Response                 | Tokens | Reduction |
+| ------------------------ | -----: | --------: |
+| Compact JSON, `full`     |    202 |         — |
+| Compact JSON, `progress` |     60 |     70.3% |
+
+Poll `get_run_status` with that `runId` until `state` is `completed`, `failed`, or `timedOut`. Polls exclude raw stdout and stderr. The server allows one active tracked run per working directory, caps active tracked runs globally, and keeps a bounded history of recent terminal runs, so very old `runId` values can expire.
 
 ### `get_run_status`
 

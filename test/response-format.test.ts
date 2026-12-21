@@ -5,6 +5,7 @@ import {
   client,
   createSpawnControl,
   mockNextSpawn,
+  parseProgressRunStatusResult,
   parseTrackedRunStatusResult,
   resetSpawnState,
   resultsDir,
@@ -195,29 +196,36 @@ describe('response formatting — background run_tests', () => {
       arguments: { wait: false, ...args },
     });
     const text = (result.content as TextContent[])[0].text;
-    const data = parseTrackedRunStatusResult(result);
+    const data =
+      args.detail === 'full'
+        ? parseTrackedRunStatusResult(result)
+        : parseProgressRunStatusResult(result);
     run.finish({ code: 0 });
     await waitForRunEvents();
     return { text, data };
   }
 
-  it('honors pretty on the launch response and keeps all tracking fields', async () => {
-    const omitted = await launch({});
-    const compact = await launch({ pretty: false });
-    const pretty = await launch({ pretty: true });
+  it.each([undefined, 'full'] as const)(
+    'honors pretty on the launch response for detail %s',
+    async (detail) => {
+      const omitted = await launch({ detail });
+      const compact = await launch({ detail, pretty: false });
+      const pretty = await launch({ detail, pretty: true });
 
-    expect(omitted.text).toBe(JSON.stringify(omitted.data));
-    expect(compact.text).toBe(JSON.stringify(compact.data));
-    expect(pretty.text).toBe(JSON.stringify(pretty.data, null, 2));
+      expect(omitted.text).toBe(JSON.stringify(omitted.data));
+      expect(compact.text).toBe(JSON.stringify(compact.data));
+      expect(pretty.text).toBe(JSON.stringify(pretty.data, null, 2));
 
-    for (const { data } of [omitted, compact, pretty]) {
-      expect(data.runId).toMatch(/^run-/);
-      expect(data.state).toBe('running');
-      expect(data.pid).toBe(4321);
+      for (const { data } of [omitted, compact, pretty]) {
+        expect(data.runId).toMatch(/^run-/);
+        expect(data.state).toBe('running');
+        if (detail === 'full') expect(data).toHaveProperty('pid', 4321);
+        else expect(data).not.toHaveProperty('pid');
+      }
+      expect(Object.keys(pretty.data)).toEqual(Object.keys(compact.data));
+      expect(Object.keys(omitted.data)).toEqual(Object.keys(compact.data));
     }
-    expect(Object.keys(pretty.data)).toEqual(Object.keys(compact.data));
-    expect(Object.keys(omitted.data)).toEqual(Object.keys(compact.data));
-  });
+  );
 
   it('formats a get_run_status poll of the same run identically apart from whitespace', async () => {
     const started = await launch({});

@@ -40,6 +40,9 @@ function err(message: string) {
   return { content: [{ type: 'text' as const, text: `ERROR: ${message}` }], isError: true };
 }
 
+// Foreground runs accept RUN_TESTS_DETAIL_LEVELS; background runs accept "progress" and "full".
+const RUN_TESTS_INPUT_DETAIL_LEVELS = [...RUN_TESTS_DETAIL_LEVELS, 'progress'] as const;
+
 const MAX_ATTACHMENT_BYTES = 1_000_000;
 // Bounds the get_test_attachment ambiguity error; the total count is always reported.
 const MAX_LISTED_MATCHES = 10;
@@ -279,7 +282,7 @@ export function createServer(options: CreateServerOptions = {}) {
     'run_tests',
     {
       description:
-        'Run Playwright tests and return structured results. Foreground runs return exitCode, stats, unexpected failures, and flaky tests by default; set detail to "full" for every test result.',
+        'Run Playwright tests and return structured results. Foreground runs return exitCode, stats, unexpected failures, and flaky tests by default; set detail to "full" for every test result. Background runs (wait false) return the same progress fields as get_run_status by default; set detail to "full" for process and results.json metadata.',
       inputSchema: z.object({
         workingDirectory: workingDirectoryField,
         spec: z.string().optional().describe('Spec file path, e.g. tests/navigation.spec.ts'),
@@ -343,10 +346,10 @@ export function createServer(options: CreateServerOptions = {}) {
           .optional()
           .describe('Force Playwright tracing mode, overriding playwright.config.ts.'),
         detail: z
-          .enum(RUN_TESTS_DETAIL_LEVELS)
-          .default('failures')
+          .enum(RUN_TESTS_INPUT_DETAIL_LEVELS)
+          .optional()
           .describe(
-            'Foreground response detail. "summary": exitCode and stats only. "failures" (default): adds every unexpected test with its final error, plus flaky tests. "full": every test result for every project. Ignored when wait is false.'
+            'Response detail. Foreground: "summary" returns exitCode and stats only; "failures" (default) adds every unexpected test with its final error, plus flaky tests; "full" returns every test result for every project. Background (wait false): "progress" (default) returns runId, state, elapsedMs, progress, exitCode, error, stats, and signal when set; "full" adds tracking, pid, timestamps, timeoutMs, command, envKeys, and results.json metadata. "progress" is rejected for foreground runs; "summary" and "failures" are ignored for background runs.'
           ),
         pretty: prettyField,
       }),
@@ -397,7 +400,16 @@ export function createServer(options: CreateServerOptions = {}) {
             childEnv.keys
           );
           if ('error' in started) return err(started.error);
-          return ok(runTracker.runStatus(started.run), pretty);
+          // "summary" and "failures" were accepted and ignored before background
+          // detail existed, so they keep selecting the default.
+          return ok(
+            runTracker.runStatus(started.run, detail === 'full' ? 'full' : 'progress'),
+            pretty
+          );
+        }
+
+        if (detail === 'progress') {
+          return err('detail "progress" applies only to background runs (wait: false).');
         }
 
         const result = runPlaywright(cmd, wd.dir, effectiveTimeout, childEnv.env);
@@ -414,7 +426,10 @@ export function createServer(options: CreateServerOptions = {}) {
         });
         if (!report.ok) return report.response;
 
-        return ok(summarizeRunReport(report.report, result.status ?? -1, detail), pretty);
+        return ok(
+          summarizeRunReport(report.report, result.status ?? -1, detail ?? 'failures'),
+          pretty
+        );
       });
     }
   );

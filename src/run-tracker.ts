@@ -275,7 +275,7 @@ export class RunTracker {
     return { run };
   }
 
-  runStatus(run: TrackedRun, detail: RunStatusDetail = 'full') {
+  runStatus(run: TrackedRun, detail: RunStatusDetail) {
     return statusForDetail(this.fullRunStatus(run), detail);
   }
 
@@ -325,7 +325,7 @@ export class RunTracker {
     return run.liveStats;
   }
 
-  idleStatus(cwd: string, detail: RunStatusDetail = 'full') {
+  idleStatus(cwd: string, detail: RunStatusDetail) {
     return statusForDetail(this.fullIdleStatus(cwd), detail);
   }
 
