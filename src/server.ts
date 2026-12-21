@@ -30,7 +30,7 @@ function runPlaywright(cmd: string[], cwd: string, timeoutMs: number, env: NodeJ
   });
 }
 
-function ok(data: unknown, pretty = true) {
+function ok(data: unknown, pretty: boolean) {
   const text = pretty ? JSON.stringify(data, null, 2) : JSON.stringify(data);
   return { content: [{ type: 'text' as const, text }] };
 }
@@ -66,6 +66,11 @@ function withWorkingDir(
   if ('error' in wd) return err(wd.error);
   return handler(wd);
 }
+
+const prettyField = z
+  .boolean()
+  .default(false)
+  .describe('Pretty-print the JSON response with two-space indentation. Defaults to compact JSON.');
 
 const envField = z
   .record(z.string(), z.string())
@@ -193,7 +198,7 @@ export function createServer(options: CreateServerOptions = {}) {
     'run_tests',
     {
       description:
-        'Run Playwright tests and return structured results. Foreground runs return compact JSON with exitCode, stats, unexpected failures, and flaky tests by default; set detail to "full" for every test result.',
+        'Run Playwright tests and return structured results. Foreground runs return exitCode, stats, unexpected failures, and flaky tests by default; set detail to "full" for every test result.',
       inputSchema: z.object({
         workingDirectory: workingDirectoryField,
         spec: z.string().optional().describe('Spec file path, e.g. tests/navigation.spec.ts'),
@@ -262,12 +267,7 @@ export function createServer(options: CreateServerOptions = {}) {
           .describe(
             'Foreground response detail. "summary": exitCode and stats only. "failures" (default): adds every unexpected test with its final error, plus flaky tests. "full": every test result for every project. Ignored when wait is false.'
           ),
-        pretty: z
-          .boolean()
-          .default(false)
-          .describe(
-            'Pretty-print the foreground response with two-space indentation. Defaults to compact JSON. Ignored when wait is false.'
-          ),
+        pretty: prettyField,
       }),
     },
     async ({
@@ -316,7 +316,7 @@ export function createServer(options: CreateServerOptions = {}) {
             childEnv.keys
           );
           if ('error' in started) return err(started.error);
-          return ok(runTracker.runStatus(started.run));
+          return ok(runTracker.runStatus(started.run), pretty);
         }
 
         const result = runPlaywright(cmd, wd.dir, effectiveTimeout, childEnv.env);
@@ -349,9 +349,10 @@ export function createServer(options: CreateServerOptions = {}) {
           .string()
           .optional()
           .describe('Run identifier returned by run_tests with wait=false.'),
+        pretty: prettyField,
       }),
     },
-    async ({ workingDirectory, runId }) => {
+    async ({ workingDirectory, runId, pretty }) => {
       if (runId) {
         const run = runTracker.getRun(runId);
         if (!run) return err(`Unknown runId: ${runId}`);
@@ -362,15 +363,15 @@ export function createServer(options: CreateServerOptions = {}) {
                 `workingDirectory "${wd.dir}" does not match runId ${runId} workingDirectory "${run.cwd}".`
               );
             }
-            return ok(runTracker.runStatus(run));
+            return ok(runTracker.runStatus(run), pretty);
           });
         }
-        return ok(runTracker.runStatus(run));
+        return ok(runTracker.runStatus(run), pretty);
       }
 
       return withWorkingDir(config, workingDirectory, (wd) => {
         const run = runTracker.latestRunForDir(wd.dir);
-        return ok(run ? runTracker.runStatus(run) : runTracker.idleStatus(wd.dir));
+        return ok(run ? runTracker.runStatus(run) : runTracker.idleStatus(wd.dir), pretty);
       });
     }
   );
@@ -382,9 +383,10 @@ export function createServer(options: CreateServerOptions = {}) {
         'Return failed tests from the last run with error messages and attachment paths.',
       inputSchema: z.object({
         workingDirectory: workingDirectoryField,
+        pretty: prettyField,
       }),
     },
-    async ({ workingDirectory }) => {
+    async ({ workingDirectory, pretty }) => {
       return withWorkingDir(config, workingDirectory, (wd) => {
         const report = readReportOrError(config, wd.dir, LAST_REPORT_MESSAGES);
         if (!report.ok) return report.response;
@@ -410,7 +412,7 @@ export function createServer(options: CreateServerOptions = {}) {
               }),
           }));
 
-        return ok({ failedCount: failed.length, tests: failed });
+        return ok({ failedCount: failed.length, tests: failed }, pretty);
       });
     }
   );
@@ -423,9 +425,10 @@ export function createServer(options: CreateServerOptions = {}) {
         workingDirectory: workingDirectoryField,
         testTitle: z.string().describe('Exact test title as shown in the report'),
         attachmentName: z.string().describe('Attachment name, e.g. "AI diagnosis", "DOM"'),
+        pretty: prettyField,
       }),
     },
-    async ({ workingDirectory, testTitle, attachmentName }) => {
+    async ({ workingDirectory, testTitle, attachmentName, pretty }) => {
       return withWorkingDir(config, workingDirectory, (wd) => {
         const report = readReportOrError(config, wd.dir, LAST_REPORT_MESSAGES);
         if (!report.ok) return report.response;
@@ -467,11 +470,10 @@ export function createServer(options: CreateServerOptions = {}) {
               `Attachment "${attachmentName}" is too large to return inline (${attachmentPath.stat.size} bytes).`
             );
           try {
-            return ok({
-              testTitle,
-              attachmentName,
-              content: readFileSync(attachmentPath.path, 'utf8'),
-            });
+            return ok(
+              { testTitle, attachmentName, content: readFileSync(attachmentPath.path, 'utf8') },
+              pretty
+            );
           } catch {
             // The attachment can disappear between stat and read; fall
             // through to the stable "not found" response below.
@@ -497,9 +499,10 @@ export function createServer(options: CreateServerOptions = {}) {
           .default(30_000)
           .describe('Timeout in milliseconds for test discovery. Defaults to 30000.'),
         env: envField,
+        pretty: prettyField,
       }),
     },
-    async ({ workingDirectory, tag, timeout, env }) => {
+    async ({ workingDirectory, tag, timeout, env, pretty }) => {
       return withWorkingDir(config, workingDirectory, (wd) => {
         const childEnv = validateEnvOverrides(config.allowedEnv, env);
         if ('error' in childEnv) return err(childEnv.error);
@@ -521,7 +524,7 @@ export function createServer(options: CreateServerOptions = {}) {
           );
         }
 
-        return ok({ count: tests.length, tests });
+        return ok({ count: tests.length, tests }, pretty);
       });
     }
   );

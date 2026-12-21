@@ -54,7 +54,7 @@ describe('run_tests — non-blocking status polling', () => {
     expect(run.child.kill).not.toHaveBeenCalled();
   });
 
-  it('ignores detail and pretty for background runs and keeps the run status response', async () => {
+  it('ignores detail for background runs and keeps the compact run status response', async () => {
     mockNextSpawn(createSpawnControl());
     const result = await client.callTool({
       name: 'run_tests',
@@ -65,7 +65,7 @@ describe('run_tests — non-blocking status polling', () => {
     expect(data.state).toBe('running');
     expect(data).not.toHaveProperty('failures');
     const text = (result.content as TextContent[])[0].text;
-    expect(text).toBe(JSON.stringify(JSON.parse(text), null, 2));
+    expect(text).toBe(JSON.stringify(JSON.parse(text)));
     expect(spawnMock.mock.calls[0][1]).toEqual(['playwright', 'test']);
   });
 
