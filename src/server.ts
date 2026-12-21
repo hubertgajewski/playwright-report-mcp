@@ -1,6 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { spawnSync } from 'child_process';
 import { readFileSync } from 'fs';
+import { stripVTControlCharacters } from 'node:util';
 import { z } from 'zod';
 import { loadConfig, type ServerConfig } from './config.js';
 import { validateEnvOverrides } from './env-policy.js';
@@ -380,13 +381,19 @@ export function createServer(options: CreateServerOptions = {}) {
     'get_failed_tests',
     {
       description:
-        'Return failed tests from the last run with error messages and attachment paths.',
+        'Return failed tests from the last run with error messages and attachment names.',
       inputSchema: z.object({
         workingDirectory: workingDirectoryField,
+        detail: z
+          .enum(['brief', 'full'])
+          .default('brief')
+          .describe(
+            '"brief" (default) returns plain-text errors and attachment names. "full" preserves error formatting and includes available attachment paths.'
+          ),
         pretty: prettyField,
       }),
     },
-    async ({ workingDirectory, pretty }) => {
+    async ({ workingDirectory, detail, pretty }) => {
       return withWorkingDir(config, workingDirectory, (wd) => {
         const report = readReportOrError(config, wd.dir, LAST_REPORT_MESSAGES);
         if (!report.ok) return report.response;
@@ -403,11 +410,15 @@ export function createServer(options: CreateServerOptions = {}) {
               })
               .map((t) => {
                 const last = t.results.at(-1);
+                const error = resultErrorText(last);
                 return {
                   project: t.projectName,
                   status: last?.status,
-                  error: resultErrorText(last),
-                  attachments: last?.attachments.map((a) => ({ name: a.name, path: a.path })),
+                  error:
+                    detail === 'brief' && error !== null ? stripVTControlCharacters(error) : error,
+                  attachments: last?.attachments.map(({ name, path }) =>
+                    detail === 'full' ? { name, path } : { name }
+                  ),
                 };
               }),
           }));
