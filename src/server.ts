@@ -19,7 +19,7 @@ import {
   summarizeRunReport,
   type PwReport,
 } from './results.js';
-import { RunTracker } from './run-tracker.js';
+import { RUN_STATUS_DETAIL_LEVELS, RunTracker } from './run-tracker.js';
 
 function runPlaywright(cmd: string[], cwd: string, timeoutMs: number, env: NodeJS.ProcessEnv) {
   return spawnSync(cmd[0], cmd.slice(1), {
@@ -343,17 +343,23 @@ export function createServer(options: CreateServerOptions = {}) {
     'get_run_status',
     {
       description:
-        'Return status for a tracked Playwright run. Pass runId for a specific background run, or omit it to inspect the latest tracked run for a workingDirectory. If no tracked run exists, returns idle with current results.json metadata; it does not inspect unrelated OS processes.',
+        'Return status for a tracked Playwright run. Pass runId for a specific background run, or omit it to inspect the latest tracked run for a workingDirectory. If no tracked run exists, returns idle with the saved report stats; pass detail "full" for results.json metadata. It does not inspect unrelated OS processes.',
       inputSchema: z.object({
         workingDirectory: runStatusWorkingDirectoryField,
         runId: z
           .string()
           .optional()
           .describe('Run identifier returned by run_tests with wait=false.'),
+        detail: z
+          .enum(RUN_STATUS_DETAIL_LEVELS)
+          .default('progress')
+          .describe(
+            '"progress" (default): runId, state, elapsedMs, progress, exitCode, error, stats, and signal when a signal ended the run. "full": adds tracking, pid, timestamps, timeoutMs, command, envKeys, and results.json metadata.'
+          ),
         pretty: prettyField,
       }),
     },
-    async ({ workingDirectory, runId, pretty }) => {
+    async ({ workingDirectory, runId, detail, pretty }) => {
       if (runId) {
         const run = runTracker.getRun(runId);
         if (!run) return err(`Unknown runId: ${runId}`);
@@ -364,15 +370,18 @@ export function createServer(options: CreateServerOptions = {}) {
                 `workingDirectory "${wd.dir}" does not match runId ${runId} workingDirectory "${run.cwd}".`
               );
             }
-            return ok(runTracker.runStatus(run), pretty);
+            return ok(runTracker.runStatus(run, detail), pretty);
           });
         }
-        return ok(runTracker.runStatus(run), pretty);
+        return ok(runTracker.runStatus(run, detail), pretty);
       }
 
       return withWorkingDir(config, workingDirectory, (wd) => {
         const run = runTracker.latestRunForDir(wd.dir);
-        return ok(run ? runTracker.runStatus(run) : runTracker.idleStatus(wd.dir), pretty);
+        return ok(
+          run ? runTracker.runStatus(run, detail) : runTracker.idleStatus(wd.dir, detail),
+          pretty
+        );
       });
     }
   );

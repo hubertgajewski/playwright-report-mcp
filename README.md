@@ -241,9 +241,9 @@ Returns: exit code, run stats, and the individual results selected by `detail`, 
 
 The example is pretty-printed for readability. The default response contains the same data as single-line JSON. For attachment paths, call `get_failed_tests` with `"detail": "full"`.
 
-> **Breaking change (3.x → next):** Foreground `run_tests` now returns `failures` instead of a `tests` array by default. `get_failed_tests` omits attachment paths and strips ANSI formatting. All tools return compact JSON. For 3.x output, pass `{ "detail": "full", "pretty": true }` to either tool and `{ "pretty": true }` to the others.
+> **Breaking change (3.x → next):** Foreground `run_tests` now returns `failures` instead of a `tests` array by default. `get_failed_tests` omits attachment paths and strips ANSI formatting. `get_run_status` returns only progress fields (see [Status detail](#status-detail)). All tools return compact JSON. For 3.x output, pass `{ "detail": "full", "pretty": true }` to `run_tests`, `get_failed_tests`, or `get_run_status`, and `{ "pretty": true }` to the others.
 
-When `wait` is `false`, returns immediately with `runId`, process metadata, compact numeric progress, and current `results.json` status. Poll `get_run_status` with that `runId` until `state` is `completed`, `failed`, or `timedOut`. Polls exclude raw stdout and stderr. The server allows one active tracked run per working directory, caps active tracked runs globally, and keeps a bounded history of recent terminal runs, so very old `runId` values can expire.
+When `wait` is `false`, returns immediately with the full status: `runId`, process metadata, compact numeric progress, and current `results.json` status. Poll `get_run_status` with that `runId` until `state` is `completed`, `failed`, or `timedOut`. Polls exclude raw stdout and stderr. The server allows one active tracked run per working directory, caps active tracked runs globally, and keeps a bounded history of recent terminal runs, so very old `runId` values can expire.
 
 ### `get_run_status`
 
@@ -253,11 +253,25 @@ Returns the current status for a non-blocking run started by `run_tests` with `w
 | ------------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `runId`            | string (optional)  | Run identifier returned by `run_tests wait=false`. When present, this selects a specific tracked run.                                                              |
 | `workingDirectory` | string (optional)  | When `runId` is omitted, returns the latest tracked run for that directory, or `idle` if no match. When supplied with `runId`, it must match that run's directory. |
+| `detail`           | enum (optional)    | `progress` (default) or `full`. See [Status detail](#status-detail).                                                                                               |
 | `pretty`           | boolean (optional) | Pretty-print the response with two-space indentation. Defaults to `false`. See [Response formatting](#response-formatting).                                        |
 
-If both fields are omitted, `workingDirectory` defaults to `"."`. If no run is tracked for the resolved directory, the tool returns `state: "idle"` plus `results.json` metadata and last parsed stats when readable. It does not process-scan for external `npx playwright test` commands that were not started through this MCP server.
+If both fields are omitted, `workingDirectory` defaults to `"."`. If no run is tracked for the resolved directory, the tool returns `state: "idle"` plus last parsed stats when readable; `detail: "full"` adds `results.json` metadata. It does not process-scan for external `npx playwright test` commands that were not started through this MCP server.
 
-Returns: run state, tracking flag, pid, timestamps, elapsed duration, timeout, command metadata (`executable`, `args`, `cwd`), optional `envKeys` (override names only — never values), `progress: { current, total }`, exit code, signal, spawn/timeout error when present, `results.json` path/existence/mtime/size/freshness, and parsed report stats when the report was updated after the run started.
+#### Status detail
+
+| `detail`             | Response                                                                                                                                                                                                                                |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `progress` (default) | `runId`, `state`, `elapsedMs`, `progress: { current, total }`, `exitCode`, `error`, and `stats`. `signal` appears only when set. `stats` is `null` until `results.json` is updated after the run starts.                                |
+| `full`               | The 3.x response. Adds `tracking`, `pid`, `startedAt`, `completedAt`, `timeoutMs`, `command` (`executable`, `args`, `cwd`), `envKeys` (override names only, never values), and `resultsFile` (path, existence, mtime, size, freshness). |
+
+Tokens per running poll (median, `o200k_base`):
+
+| Response                 | Median tokens per running poll | Reduction |
+| ------------------------ | -----------------------------: | --------: |
+| Pretty JSON, full (3.x)  |                            277 |         — |
+| Compact JSON, `full`     |                            203 |     26.7% |
+| Compact JSON, `progress` |                             60 |     78.3% |
 
 Live progress works with `line`, `list`, `dot`, JSON alone, and combinations such as `list` + `json`. Background runs add a reporter alongside your configured reporters without changing your configuration or report files.
 

@@ -11,6 +11,7 @@ import {
   mockNextSpawn,
   mockProcessGroupSignalFailure,
   mockProcessGroupSignalSuccess,
+  parseProgressRunStatusResult,
   parseRunStatusResult,
   parseTrackedRunStatusResult,
   resetSpawnState,
@@ -78,7 +79,10 @@ describe('run_tests — non-blocking status polling', () => {
     markReportUpdatedBefore(started.startedAt);
 
     const status = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'get_run_status', arguments: { runId: started.runId } })
+      await client.callTool({
+        name: 'get_run_status',
+        arguments: { detail: 'full', runId: started.runId },
+      })
     );
 
     expect(status).toMatchObject({
@@ -112,7 +116,7 @@ describe('run_tests — non-blocking status polling', () => {
     run.child.stdout.write('[528/662] [Firefox] › tests/forms.spec.ts:9:1 › form works\n');
     run.child.stderr.write('warning that should not be retained');
 
-    const status = parseTrackedRunStatusResult(
+    const status = parseProgressRunStatusResult(
       await client.callTool({ name: 'get_run_status', arguments: { runId: started.runId } })
     );
 
@@ -131,7 +135,7 @@ describe('run_tests — non-blocking status polling', () => {
     run.child.stdout.write('Running 662 tests using 4 workers\n[52');
     run.child.stdout.write('8/662] [Firefox] › tests/forms.spec.ts:9:1 › form works\n');
 
-    const status = parseTrackedRunStatusResult(
+    const status = parseProgressRunStatusResult(
       await client.callTool({ name: 'get_run_status', arguments: { runId: started.runId } })
     );
 
@@ -148,7 +152,7 @@ describe('run_tests — non-blocking status polling', () => {
     run.child.stdout.write('[2/3] unrelated log\nexample.spec.ts:1:1\n');
     run.child.stdout.write('[1/3] my tests/example case.spec.ts:9:1 › title\n');
 
-    const status = parseTrackedRunStatusResult(
+    const status = parseProgressRunStatusResult(
       await client.callTool({ name: 'get_run_status', arguments: { runId } })
     );
     expect(status.progress).toEqual({ current: 1, total: 3 });
@@ -161,7 +165,7 @@ describe('run_tests — non-blocking status polling', () => {
     );
 
     run.child.stdout.write('[1/3] Seeding users at 10:00:01\n[2/3] [INFO] Ready\n');
-    const status = parseTrackedRunStatusResult(
+    const status = parseProgressRunStatusResult(
       await client.callTool({ name: 'get_run_status', arguments: { runId } })
     );
     expect(status.progress).toEqual({ current: null, total: null });
@@ -173,7 +177,7 @@ describe('run_tests — non-blocking status polling', () => {
       await client.callTool({ name: 'run_tests', arguments: { wait: false } })
     );
     const poll = async () =>
-      parseTrackedRunStatusResult(
+      parseProgressRunStatusResult(
         await client.callTool({ name: 'get_run_status', arguments: { runId } })
       );
 
@@ -191,7 +195,7 @@ describe('run_tests — non-blocking status polling', () => {
       await client.callTool({ name: 'run_tests', arguments: { wait: false } })
     );
     const poll = async () =>
-      parseTrackedRunStatusResult(
+      parseProgressRunStatusResult(
         await client.callTool({ name: 'get_run_status', arguments: { runId } })
       );
 
@@ -231,7 +235,7 @@ describe('run_tests — non-blocking status polling', () => {
       await client.callTool({ name: 'run_tests', arguments: { wait: false } })
     );
     const poll = async () =>
-      parseTrackedRunStatusResult(
+      parseProgressRunStatusResult(
         await client.callTool({ name: 'get_run_status', arguments: { runId } })
       );
 
@@ -272,7 +276,10 @@ describe('run_tests — non-blocking status polling', () => {
     markReportUpdatedAfter(started.startedAt);
 
     const status = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'get_run_status', arguments: { runId: started.runId } })
+      await client.callTool({
+        name: 'get_run_status',
+        arguments: { detail: 'full', runId: started.runId },
+      })
     );
 
     expect(status.state).toBe('running');
@@ -289,13 +296,13 @@ describe('run_tests — non-blocking status polling', () => {
 
     writeCustomReport({ suites, stats: liveStats });
     markReportUpdatedAfter(started.startedAt);
-    const firstStatus = parseTrackedRunStatusResult(
+    const firstStatus = parseProgressRunStatusResult(
       await client.callTool({ name: 'get_run_status', arguments: { runId: started.runId } })
     );
 
     writeCustomReport({ suites: [], stats: { expected: 0 } });
     markReportUpdatedAfter(started.startedAt);
-    const secondStatus = parseTrackedRunStatusResult(
+    const secondStatus = parseProgressRunStatusResult(
       await client.callTool({ name: 'get_run_status', arguments: { runId: started.runId } })
     );
 
@@ -310,7 +317,7 @@ describe('run_tests — non-blocking status polling', () => {
     );
 
     const status = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'get_run_status', arguments: {} })
+      await client.callTool({ name: 'get_run_status', arguments: { detail: 'full' } })
     );
 
     expect(status.runId).toBe(started.runId);
@@ -333,7 +340,7 @@ describe('run_tests — non-blocking status polling', () => {
       );
 
       const status = parseTrackedRunStatusResult(
-        await client.callTool({ name: 'get_run_status', arguments: {} })
+        await client.callTool({ name: 'get_run_status', arguments: { detail: 'full' } })
       );
 
       expect(firstStarted.runId).not.toBe(secondStarted.runId);
@@ -348,7 +355,7 @@ describe('run_tests — non-blocking status polling', () => {
     const status = parseRunStatusResult(
       await client.callTool({
         name: 'get_run_status',
-        arguments: { workingDirectory: 'test/fixtures/pw-project' },
+        arguments: { detail: 'full', workingDirectory: 'test/fixtures/pw-project' },
       })
     );
 
@@ -377,7 +384,10 @@ describe('run_tests — non-blocking status polling', () => {
     await waitForRunEvents();
 
     const status = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'get_run_status', arguments: { runId: started.runId } })
+      await client.callTool({
+        name: 'get_run_status',
+        arguments: { detail: 'full', runId: started.runId },
+      })
     );
     expect(status).toMatchObject({
       runId: started.runId,
@@ -405,7 +415,7 @@ describe('run_tests — non-blocking status polling', () => {
     run.finish({ code: 0 });
     await waitForRunEvents();
 
-    const status = parseTrackedRunStatusResult(
+    const status = parseProgressRunStatusResult(
       await client.callTool({ name: 'get_run_status', arguments: { runId: started.runId } })
     );
 
@@ -435,10 +445,10 @@ describe('run_tests — non-blocking status polling', () => {
     second.finish({ code: 0 });
     await waitForRunEvents();
 
-    const firstStatus = parseTrackedRunStatusResult(
+    const firstStatus = parseProgressRunStatusResult(
       await client.callTool({ name: 'get_run_status', arguments: { runId: firstStarted.runId } })
     );
-    const secondStatus = parseTrackedRunStatusResult(
+    const secondStatus = parseProgressRunStatusResult(
       await client.callTool({ name: 'get_run_status', arguments: { runId: secondStarted.runId } })
     );
 
@@ -456,7 +466,7 @@ describe('run_tests — non-blocking status polling', () => {
 
     await vi.advanceTimersByTimeAsync(1);
 
-    const status = parseTrackedRunStatusResult(
+    const status = parseProgressRunStatusResult(
       await client.callTool({ name: 'get_run_status', arguments: { runId: started.runId } })
     );
     expect(status.state).toBe('timedOut');
@@ -479,7 +489,10 @@ describe('run_tests — non-blocking status polling', () => {
     await vi.advanceTimersByTimeAsync(KILL_ESCALATION_MS_UNDER_TEST);
 
     const status = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'get_run_status', arguments: { runId: started.runId } })
+      await client.callTool({
+        name: 'get_run_status',
+        arguments: { detail: 'full', runId: started.runId },
+      })
     );
     expect(run.child.kill).toHaveBeenCalledWith('SIGKILL');
     if (process.platform !== 'win32') {
@@ -493,7 +506,10 @@ describe('run_tests — non-blocking status polling', () => {
 
     run.finish({ code: null, signal: 'SIGKILL' });
     const closedStatus = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'get_run_status', arguments: { runId: started.runId } })
+      await client.callTool({
+        name: 'get_run_status',
+        arguments: { detail: 'full', runId: started.runId },
+      })
     );
     expect(closedStatus.state).toBe('timedOut');
     expect(closedStatus.completedAt).toEqual(expect.any(String));
@@ -511,7 +527,10 @@ describe('run_tests — non-blocking status polling', () => {
     run.fail(new Error('post-timeout process error'));
 
     const status = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'get_run_status', arguments: { runId: started.runId } })
+      await client.callTool({
+        name: 'get_run_status',
+        arguments: { detail: 'full', runId: started.runId },
+      })
     );
     expect(status.state).toBe('timedOut');
     expect(status.error).toContain('exceeded the 1ms timeout');
@@ -540,7 +559,7 @@ describe('run_tests — non-blocking status polling', () => {
     }
 
     run.finish({ code: null, signal: 'SIGTERM' });
-    const status = parseTrackedRunStatusResult(
+    const status = parseProgressRunStatusResult(
       await client.callTool({ name: 'get_run_status', arguments: { runId: started.runId } })
     );
     expect(status.state).toBe('timedOut');
@@ -564,7 +583,7 @@ describe('run_tests — non-blocking status polling', () => {
     run.fail(new Error('ENOENT'));
     await waitForRunEvents();
 
-    const status = parseTrackedRunStatusResult(
+    const status = parseProgressRunStatusResult(
       await client.callTool({ name: 'get_run_status', arguments: { runId: started.runId } })
     );
     expect(status.state).toBe('failed');
@@ -583,7 +602,7 @@ describe('run_tests — non-blocking status polling', () => {
     const started = parseTrackedRunStatusResult(
       await client.callTool({ name: 'run_tests', arguments: { wait: false } })
     );
-    const status = parseTrackedRunStatusResult(
+    const status = parseProgressRunStatusResult(
       await client.callTool({ name: 'get_run_status', arguments: { runId: started.runId } })
     );
 
@@ -602,7 +621,10 @@ describe('run_tests — non-blocking status polling', () => {
     await waitForRunEvents();
 
     const status = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'get_run_status', arguments: { runId: started.runId } })
+      await client.callTool({
+        name: 'get_run_status',
+        arguments: { detail: 'full', runId: started.runId },
+      })
     );
     expect(status.state).toBe('completed');
     expect(status.resultsFile.exists).toBe(false);
@@ -721,7 +743,7 @@ describe('run_tests — non-blocking status polling', () => {
     const status = parseTrackedRunStatusResult(
       await client.callTool({
         name: 'get_run_status',
-        arguments: { runId: started.runId, workingDirectory: '.' },
+        arguments: { detail: 'full', runId: started.runId, workingDirectory: '.' },
       })
     );
 
@@ -751,10 +773,208 @@ describe('run_tests — non-blocking status polling', () => {
     expect(result.isError).toBe(true);
     expect((result.content as TextContent[])[0].text).toContain('Unknown runId');
 
-    const retained = parseTrackedRunStatusResult(
+    const retained = parseProgressRunStatusResult(
       await client.callTool({ name: 'get_run_status', arguments: { runId: lastRunId } })
     );
     expect(retained.runId).toBe(lastRunId);
     expect(retained.state).toBe('completed');
   });
+});
+
+describe('get_run_status — response detail', () => {
+  const PROGRESS_FIELDS = ['runId', 'state', 'elapsedMs', 'progress', 'exitCode', 'error', 'stats'];
+
+  beforeEach(() => {
+    resetSpawnState();
+    writeDefaultReport();
+  });
+
+  afterEach(() => {
+    cleanupSpawnState();
+    vi.restoreAllMocks();
+  });
+
+  async function startRun() {
+    const run = mockNextSpawn(createSpawnControl(2468));
+    const started = parseTrackedRunStatusResult(
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, tag: '@smoke' } })
+    );
+    return { run, started };
+  }
+
+  async function poll(args: Record<string, unknown>) {
+    const result = await client.callTool({ name: 'get_run_status', arguments: args });
+    expect(result.isError).toBeFalsy();
+    return JSON.parse((result.content as TextContent[])[0].text) as Record<string, unknown>;
+  }
+
+  it('returns only essential monitoring fields for a running run by default', async () => {
+    const { run, started } = await startRun();
+    markReportUpdatedBefore(started.startedAt);
+    run.child.stderr.write(`${started.runId}[50/275]\n`);
+
+    const result = await client.callTool({
+      name: 'get_run_status',
+      arguments: { runId: started.runId },
+    });
+    const status = parseProgressRunStatusResult(result);
+
+    expect(Object.keys(status)).toEqual(PROGRESS_FIELDS);
+    expect(status).toEqual({
+      runId: started.runId,
+      state: 'running',
+      elapsedMs: expect.any(Number),
+      progress: { current: 50, total: 275 },
+      exitCode: null,
+      error: null,
+      stats: null,
+    });
+    expect((result.content as TextContent[])[0].text).not.toContain('@smoke');
+  });
+
+  it('keeps unavailable progress null and distinguishes it from a zero count', async () => {
+    const { run, started } = await startRun();
+
+    expect((await poll({ runId: started.runId })).progress).toEqual({
+      current: null,
+      total: null,
+    });
+
+    run.child.stderr.write(`${started.runId}[0/3]\n`);
+    expect((await poll({ runId: started.runId })).progress).toEqual({ current: 0, total: 3 });
+  });
+
+  it('reports completed and failed terminal state with exit code and final stats', async () => {
+    for (const code of [0, 1]) {
+      const { run, started } = await startRun();
+      writeDefaultReport();
+      markReportUpdatedAfter(started.startedAt);
+      run.finish({ code });
+      await waitForRunEvents();
+
+      const status = parseProgressRunStatusResult(
+        await client.callTool({ name: 'get_run_status', arguments: { runId: started.runId } })
+      );
+
+      expect(status).toEqual({
+        runId: started.runId,
+        state: code === 0 ? 'completed' : 'failed',
+        elapsedMs: expect.any(Number),
+        progress: { current: 2, total: 2 },
+        exitCode: code,
+        error: null,
+        stats,
+      });
+    }
+  });
+
+  it('reports the terminating signal and error for a timed-out run', async () => {
+    vi.useFakeTimers();
+    mockProcessGroupSignalFailure();
+    mockNextSpawn(createSpawnControl());
+    const started = parseTrackedRunStatusResult(
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, timeout: 1 } })
+    );
+    await vi.advanceTimersByTimeAsync(1);
+
+    const status = parseProgressRunStatusResult(
+      await client.callTool({ name: 'get_run_status', arguments: { runId: started.runId } })
+    );
+
+    expect(status).toMatchObject({
+      runId: started.runId,
+      state: 'timedOut',
+      signal: 'SIGTERM',
+      error: expect.stringContaining('exceeded the 1ms timeout'),
+    });
+  });
+
+  it('reports idle state with saved report stats and no process metadata by default', async () => {
+    const status = parseProgressRunStatusResult(
+      await client.callTool({
+        name: 'get_run_status',
+        arguments: { workingDirectory: 'test/fixtures/pw-project' },
+      })
+    );
+
+    expect(status).toEqual({
+      runId: null,
+      state: 'idle',
+      elapsedMs: 0,
+      progress: { current: null, total: null },
+      exitCode: null,
+      error: null,
+      stats,
+    });
+  });
+
+  it('returns every existing status field when detail is full', async () => {
+    const { started } = await startRun();
+
+    const status = await poll({ runId: started.runId, detail: 'full' });
+
+    expect(Object.keys(status)).toEqual(Object.keys(started));
+    expect(status).toMatchObject({ pid: 2468, tracking: true, signal: null });
+  });
+
+  it('keeps shared fields identical between progress and full detail', async () => {
+    const dateSpy = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+    const { run, started } = await startRun();
+    dateSpy.mockReturnValue(1_800_000_061_781);
+    writeCustomReport({ suites, stats: { expected: 3, unexpected: 1, skipped: 0, duration: 9 } });
+    markReportUpdatedAfter(started.startedAt);
+    run.child.stderr.write(`${started.runId}[4/9]\n`);
+
+    for (const args of [{ runId: started.runId }, {}]) {
+      const reduced = await poll(args);
+      const full = await poll({ ...args, detail: 'full' });
+      expect(reduced.elapsedMs).toBe(61_781);
+      for (const field of Object.keys(reduced)) expect(reduced[field]).toEqual(full[field]);
+    }
+
+    deleteReport();
+    writeDefaultReport();
+    const idleArgs = { workingDirectory: 'test/fixtures/pw-project' };
+    const idleReduced = await poll(idleArgs);
+    const idleFull = await poll({ ...idleArgs, detail: 'full' });
+    for (const field of Object.keys(idleReduced)) {
+      expect(idleReduced[field]).toEqual(idleFull[field]);
+    }
+  });
+
+  it('rejects an unsupported detail value', async () => {
+    const result = await client.callTool({
+      name: 'get_run_status',
+      arguments: { detail: 'verbose' },
+    });
+
+    expect(result.isError).toBe(true);
+    const text = (result.content as TextContent[])[0].text;
+    expect(text).toContain('detail');
+    expect(text).not.toContain('run-');
+  });
+
+  it.each(['progress', 'full'] as const)(
+    'keeps unknown runId and workingDirectory mismatch errors with detail %s',
+    async (detail) => {
+      const unknown = await client.callTool({
+        name: 'get_run_status',
+        arguments: { runId: 'run-does-not-exist', detail },
+      });
+      expect(unknown.isError).toBe(true);
+      expect((unknown.content as TextContent[])[0].text).toBe(
+        'ERROR: Unknown runId: run-does-not-exist'
+      );
+
+      const { started } = await startRun();
+      const mismatch = await client.callTool({
+        name: 'get_run_status',
+        arguments: { runId: started.runId, workingDirectory: 'test/fixtures/pw-project', detail },
+      });
+      expect(mismatch.isError).toBe(true);
+      const text = (mismatch.content as TextContent[])[0].text;
+      expect(text).toContain('does not match');
+      expect(text).not.toContain('@smoke');
+    }
+  );
 });

@@ -100,9 +100,20 @@ describe.skipIf(!existsSync(DIST_INDEX))('MCP stdio protocol negotiation', () =>
         arguments: {},
       });
       expect(status.isError).toBeFalsy();
-      expect(JSON.parse((status.content as TextContent[])[0].text)).toMatchObject({
+      const idle = JSON.parse((status.content as TextContent[])[0].text);
+      expect(idle).toMatchObject({ runId: null, state: 'idle' });
+      expect(idle).not.toHaveProperty('tracking');
+      expect(idle).not.toHaveProperty('resultsFile');
+
+      const fullStatus = await modernClient.callTool({
+        name: 'get_run_status',
+        arguments: { detail: 'full' },
+      });
+      expect(fullStatus.isError).toBeFalsy();
+      expect(JSON.parse((fullStatus.content as TextContent[])[0].text)).toMatchObject({
         state: 'idle',
         tracking: false,
+        resultsFile: expect.any(Object),
       });
     } finally {
       await modernClient.close();
@@ -182,6 +193,8 @@ describe.skipIf(!existsSync(DIST_INDEX) || !fixtureInstalled())('background prog
           status = parseResult(
             await monitor.callTool({ name: 'get_run_status', arguments: { runId } })
           );
+          expect(status).not.toHaveProperty('command');
+          expect(status).not.toHaveProperty('pid');
           if (status.state === 'running' && status.progress.current !== null) {
             expect(status.progress.total).toBe(3);
             expect(status.progress.current).toBeGreaterThanOrEqual(counts.at(-1) ?? 0);

@@ -333,6 +333,19 @@ const TrackedRunStatusResultSchema = RunStatusResultSchema.extend({
   command: RunCommandSchema,
 });
 
+const ProgressRunStatusResultSchema = z
+  .object({
+    runId: z.string().nullable(),
+    state: z.string(),
+    elapsedMs: z.number(),
+    progress: ProgressSchema,
+    exitCode: z.number().nullable(),
+    signal: z.string().optional(),
+    error: z.string().nullable(),
+    stats: ToolStatsSchema.nullable(),
+  })
+  .strict();
+
 const RunTestsResultSchema = z.object({
   exitCode: z.number(),
   stats: ToolStatsSchema,
@@ -416,6 +429,7 @@ const ListTestsResultSchema = z.object({
 
 export type RunStatusResult = z.infer<typeof RunStatusResultSchema>;
 export type TrackedRunStatusResult = z.infer<typeof TrackedRunStatusResultSchema>;
+export type ProgressRunStatusResult = z.infer<typeof ProgressRunStatusResultSchema>;
 export type RunTestsResult = z.infer<typeof RunTestsResultSchema>;
 export type RunTestsSummaryResult = z.infer<typeof RunTestsSummaryResultSchema>;
 export type RunTestsFailuresResult = z.infer<typeof RunTestsFailuresResultSchema>;
@@ -439,6 +453,10 @@ export function parseRunStatusResult(result: Awaited<ReturnType<Client['callTool
 
 export function parseTrackedRunStatusResult(result: Awaited<ReturnType<Client['callTool']>>) {
   return parseToolResult(result, TrackedRunStatusResultSchema);
+}
+
+export function parseProgressRunStatusResult(result: Awaited<ReturnType<Client['callTool']>>) {
+  return parseToolResult(result, ProgressRunStatusResultSchema);
 }
 
 export function parseRunTestsResult(result: Awaited<ReturnType<Client['callTool']>>) {
