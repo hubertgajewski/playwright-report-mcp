@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'fs';
+import { accessSync, chmodSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
@@ -48,6 +48,31 @@ describe('run_tests — spec path validation', () => {
     const text = (result.content as TextContent[])[0].text;
     expect(text).toContain('spec path was not found');
     expect(spawnSyncMock).not.toHaveBeenCalled();
+  });
+
+  it('reports a spec file in an unsearchable directory as inaccessible, not missing', async () => {
+    const blockedDir = mkdtempSync(join(ALLOWED_DIRS[0], 'test', 'fixtures', 'blocked-'));
+    const spec = join(blockedDir, 'x.spec.ts');
+    writeFileSync(spec, '');
+    chmodSync(blockedDir, 0o000);
+    try {
+      try {
+        accessSync(spec);
+        console.warn('[test] permissions not enforced for this user — skipping');
+        return;
+      } catch {
+        // expected: the directory cannot be searched
+      }
+      const result = await client.callTool({ name: 'run_tests', arguments: { spec } });
+      expect(result.isError).toBe(true);
+      expect((result.content as TextContent[])[0].text).toContain(
+        'spec path cannot be accessed (EACCES)'
+      );
+      expect(spawnSyncMock).not.toHaveBeenCalled();
+    } finally {
+      chmodSync(blockedDir, 0o755);
+      rmSync(blockedDir, { recursive: true, force: true });
+    }
   });
 
   it('accepts an absolute spec path that resolves inside the working directory', async () => {

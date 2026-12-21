@@ -412,6 +412,8 @@ const FailedTestsResultSchema = z.object({
 
 const AttachmentResultSchema = z.object({
   testTitle: z.string(),
+  project: z.string(),
+  file: z.string(),
   attachmentName: z.string(),
   content: z.string(),
 });

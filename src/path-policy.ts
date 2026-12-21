@@ -39,7 +39,20 @@ export function isInside(parent: string, child: string): boolean {
 export type ContainedRealPathResult =
   | { ok: true; path: string; stat: Stats }
   | { ok: false; reason: 'escaped' | 'missing'; path: string }
-  | { ok: false; reason: 'symlink'; path: string; realPath: string };
+  | { ok: false; reason: 'symlink'; path: string; realPath: string }
+  | { ok: false; reason: 'unreadable'; path: string; code: string };
+
+/**
+ * Only "does not exist" means missing. Anything else, such as a parent
+ * directory the process may not search, is reported with its error code so
+ * callers do not mistake an inaccessible file for an absent one.
+ */
+function failure(path: string, e: unknown): ContainedRealPathResult {
+  const code = (e as NodeJS.ErrnoException).code ?? 'unknown';
+  return code === 'ENOENT' || code === 'ENOTDIR'
+    ? { ok: false, reason: 'missing', path }
+    : { ok: false, reason: 'unreadable', path, code };
+}
 
 export function resolveContainedRealPath(root: string, candidate: string): ContainedRealPathResult {
   const path = resolve(root, candidate);
@@ -48,16 +61,16 @@ export function resolveContainedRealPath(root: string, candidate: string): Conta
   let realPath: string;
   try {
     realPath = realpathSync(path);
-  } catch {
-    return { ok: false, reason: 'missing', path };
+  } catch (e) {
+    return failure(path, e);
   }
 
   if (!isInside(root, realPath)) return { ok: false, reason: 'symlink', path, realPath };
 
   try {
     return { ok: true, path: realPath, stat: statSync(realPath) };
-  } catch {
-    return { ok: false, reason: 'missing', path: realPath };
+  } catch (e) {
+    return failure(realPath, e);
   }
 }
 
