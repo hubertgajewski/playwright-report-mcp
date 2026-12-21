@@ -29,6 +29,14 @@ import ProgressReporter from '../src/progress-reporter.js';
 
 setupMcpClient();
 
+const PROGRESS_FIELDS = ['runId', 'state', 'elapsedMs', 'progress', 'exitCode', 'error', 'stats'];
+
+async function poll(args: Record<string, unknown>) {
+  const result = await client.callTool({ name: 'get_run_status', arguments: args });
+  expect(result.isError).toBeFalsy();
+  return JSON.parse((result.content as TextContent[])[0].text) as Record<string, unknown>;
+}
+
 describe('run_tests — non-blocking status polling', () => {
   beforeEach(() => {
     resetSpawnState();
@@ -42,7 +50,7 @@ describe('run_tests — non-blocking status polling', () => {
     const run = mockNextSpawn(createSpawnControl());
 
     const data = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
 
     expect(data.runId).toMatch(/^run-/);
@@ -55,26 +63,14 @@ describe('run_tests — non-blocking status polling', () => {
     expect(run.child.kill).not.toHaveBeenCalled();
   });
 
-  it('ignores detail for background runs and keeps the compact run status response', async () => {
-    mockNextSpawn(createSpawnControl());
-    const result = await client.callTool({
-      name: 'run_tests',
-      arguments: { wait: false, detail: 'summary', pretty: false },
-    });
-
-    const data = parseTrackedRunStatusResult(result);
-    expect(data.state).toBe('running');
-    expect(data).not.toHaveProperty('failures');
-    const text = (result.content as TextContent[])[0].text;
-    expect(text).toBe(JSON.stringify(JSON.parse(text)));
-    expect(spawnMock.mock.calls[0][1]).toEqual(['playwright', 'test']);
-  });
-
   it('reports the status of an active run with command metadata and results.json state', async () => {
     writeDefaultReport();
     mockNextSpawn(createSpawnControl(9876));
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false, tag: '@smoke' } })
+      await client.callTool({
+        name: 'run_tests',
+        arguments: { wait: false, detail: 'full', tag: '@smoke' },
+      })
     );
     markReportUpdatedBefore(started.startedAt);
 
@@ -108,7 +104,7 @@ describe('run_tests — non-blocking status polling', () => {
   it('reports compact numeric progress parsed from Playwright stdout', async () => {
     const run = mockNextSpawn(createSpawnControl(1357));
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
 
     run.child.stdout.write('Running 662 tests using 4 workers\n');
@@ -129,7 +125,7 @@ describe('run_tests — non-blocking status polling', () => {
   it('parses progress markers split across stdout chunks', async () => {
     const run = mockNextSpawn(createSpawnControl(1357));
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
 
     run.child.stdout.write('Running 662 tests using 4 workers\n[52');
@@ -146,7 +142,7 @@ describe('run_tests — non-blocking status polling', () => {
   it('accepts spaces in unnamed project locations without matching across lines', async () => {
     const run = mockNextSpawn(createSpawnControl());
     const { runId } = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
 
     run.child.stdout.write('[2/3] unrelated log\nexample.spec.ts:1:1\n');
@@ -161,7 +157,7 @@ describe('run_tests — non-blocking status polling', () => {
   it('ignores setup timestamps and log levels that resemble line progress', async () => {
     const run = mockNextSpawn(createSpawnControl());
     const { runId } = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
 
     run.child.stdout.write('[1/3] Seeding users at 10:00:01\n[2/3] [INFO] Ready\n');
@@ -174,7 +170,7 @@ describe('run_tests — non-blocking status polling', () => {
   it('lets the reporter replace a conflicting stdout total and continue advancing', async () => {
     const run = mockNextSpawn(createSpawnControl());
     const { runId } = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
     const poll = async () =>
       parseProgressRunStatusResult(
@@ -192,7 +188,7 @@ describe('run_tests — non-blocking status polling', () => {
   it('keeps progress monotonic when the reporter arrives after line output', async () => {
     const run = mockNextSpawn(createSpawnControl());
     const { runId } = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
     const poll = async () =>
       parseProgressRunStatusResult(
@@ -232,7 +228,7 @@ describe('run_tests — non-blocking status polling', () => {
   it('accepts only this run’s progress and ignores retry markers and unrelated output', async () => {
     const run = mockNextSpawn(createSpawnControl());
     const { runId } = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
     const poll = async () =>
       parseProgressRunStatusResult(
@@ -269,7 +265,7 @@ describe('run_tests — non-blocking status polling', () => {
     const liveStats = { expected: 3, unexpected: 1, skipped: 0, duration: 321 };
     mockNextSpawn(createSpawnControl(1357));
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
 
     writeCustomReport({ suites, stats: liveStats });
@@ -291,7 +287,7 @@ describe('run_tests — non-blocking status polling', () => {
     const liveStats = { expected: 3, unexpected: 1, skipped: 0, duration: 321 };
     mockNextSpawn(createSpawnControl(1357));
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
 
     writeCustomReport({ suites, stats: liveStats });
@@ -313,7 +309,7 @@ describe('run_tests — non-blocking status polling', () => {
   it('uses the latest tracked run for the working directory when runId is omitted', async () => {
     mockNextSpawn(createSpawnControl(2468));
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
 
     const status = parseTrackedRunStatusResult(
@@ -330,13 +326,13 @@ describe('run_tests — non-blocking status polling', () => {
     try {
       const first = mockNextSpawn(createSpawnControl(1111));
       const firstStarted = parseTrackedRunStatusResult(
-        await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+        await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
       );
       first.finish({ code: 0 });
 
       mockNextSpawn(createSpawnControl(2222));
       const secondStarted = parseTrackedRunStatusResult(
-        await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+        await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
       );
 
       const status = parseTrackedRunStatusResult(
@@ -375,7 +371,7 @@ describe('run_tests — non-blocking status polling', () => {
   it('reports terminal failed status with compact progress and parsed stats', async () => {
     const run = mockNextSpawn(createSpawnControl());
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
 
     writeDefaultReport();
@@ -407,7 +403,7 @@ describe('run_tests — non-blocking status polling', () => {
     const flakyStats = { expected: 1, unexpected: 0, flaky: 1, skipped: 1, duration: 4000 };
     const run = mockNextSpawn(createSpawnControl());
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
 
     writeCustomReport({ suites, stats: flakyStats });
@@ -429,7 +425,7 @@ describe('run_tests — non-blocking status polling', () => {
 
     const first = mockNextSpawn(createSpawnControl(1111));
     const firstStarted = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
     writeCustomReport({ suites, stats: firstStats });
     markReportUpdatedAfter(firstStarted.startedAt);
@@ -438,7 +434,7 @@ describe('run_tests — non-blocking status polling', () => {
 
     const second = mockNextSpawn(createSpawnControl(2222));
     const secondStarted = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
     writeCustomReport({ suites, stats: secondStats });
     markReportUpdatedAfter(secondStarted.startedAt);
@@ -461,7 +457,10 @@ describe('run_tests — non-blocking status polling', () => {
     mockProcessGroupSignalFailure();
     const run = mockNextSpawn(createSpawnControl());
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false, timeout: 1 } })
+      await client.callTool({
+        name: 'run_tests',
+        arguments: { wait: false, detail: 'full', timeout: 1 },
+      })
     );
 
     await vi.advanceTimersByTimeAsync(1);
@@ -480,7 +479,10 @@ describe('run_tests — non-blocking status polling', () => {
     const killSpy = mockProcessGroupSignalFailure();
     const run = mockNextSpawn(createSpawnControl({ closeOnKill: false }));
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false, timeout: 1 } })
+      await client.callTool({
+        name: 'run_tests',
+        arguments: { wait: false, detail: 'full', timeout: 1 },
+      })
     );
 
     await vi.advanceTimersByTimeAsync(1);
@@ -520,7 +522,10 @@ describe('run_tests — non-blocking status polling', () => {
     mockProcessGroupSignalFailure();
     const run = mockNextSpawn(createSpawnControl({ closeOnKill: false }));
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false, timeout: 1 } })
+      await client.callTool({
+        name: 'run_tests',
+        arguments: { wait: false, detail: 'full', timeout: 1 },
+      })
     );
 
     await vi.advanceTimersByTimeAsync(1);
@@ -543,7 +548,10 @@ describe('run_tests — non-blocking status polling', () => {
     const killSpy = mockProcessGroupSignalSuccess();
     const run = mockNextSpawn(createSpawnControl({ closeOnKill: false }));
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false, timeout: 1 } })
+      await client.callTool({
+        name: 'run_tests',
+        arguments: { wait: false, detail: 'full', timeout: 1 },
+      })
     );
     expect(spawnMock.mock.calls[0][2]).toMatchObject({
       detached: process.platform !== 'win32',
@@ -577,7 +585,7 @@ describe('run_tests — non-blocking status polling', () => {
     deleteReport();
     const run = mockNextSpawn(createSpawnControl());
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
 
     run.fail(new Error('ENOENT'));
@@ -600,7 +608,7 @@ describe('run_tests — non-blocking status polling', () => {
     });
 
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
     const status = parseProgressRunStatusResult(
       await client.callTool({ name: 'get_run_status', arguments: { runId: started.runId } })
@@ -614,7 +622,7 @@ describe('run_tests — non-blocking status polling', () => {
     deleteReport();
     const run = mockNextSpawn(createSpawnControl());
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
 
     run.finish({ code: 0 });
@@ -644,7 +652,7 @@ describe('run_tests — non-blocking status polling', () => {
   it('rejects starting a second tracked run in the same working directory while one is active', async () => {
     mockNextSpawn(createSpawnControl(1111));
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
 
     const result = await client.callTool({ name: 'run_tests', arguments: { wait: false } });
@@ -660,7 +668,10 @@ describe('run_tests — non-blocking status polling', () => {
     mockProcessGroupSignalFailure();
     mockNextSpawn(createSpawnControl({ closeOnKill: false }));
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false, timeout: 1 } })
+      await client.callTool({
+        name: 'run_tests',
+        arguments: { wait: false, detail: 'full', timeout: 1 },
+      })
     );
     await vi.advanceTimersByTimeAsync(1);
 
@@ -672,42 +683,10 @@ describe('run_tests — non-blocking status polling', () => {
     expect(spawnMock).toHaveBeenCalledTimes(1);
   });
 
-  it('rejects new tracked runs when the global active run limit is reached', async () => {
-    const workingDirectories = [
-      '.',
-      'test',
-      'test/fixtures',
-      'test/fixtures/test-results',
-      'test/fixtures/pw-project',
-    ];
-
-    for (let i = 0; i < ACTIVE_RUN_LIMIT_UNDER_TEST; i++) {
-      mockNextSpawn(createSpawnControl(6_000 + i));
-      parseTrackedRunStatusResult(
-        await client.callTool({
-          name: 'run_tests',
-          arguments: { wait: false, workingDirectory: workingDirectories[i] },
-        })
-      );
-    }
-
-    const result = await client.callTool({
-      name: 'run_tests',
-      arguments: {
-        wait: false,
-        workingDirectory: workingDirectories[ACTIVE_RUN_LIMIT_UNDER_TEST],
-      },
-    });
-
-    expect(result.isError).toBe(true);
-    expect((result.content as TextContent[])[0].text).toContain('Too many active Playwright runs');
-    expect(spawnMock).toHaveBeenCalledTimes(ACTIVE_RUN_LIMIT_UNDER_TEST);
-  });
-
   it('requires a supplied workingDirectory to match the requested runId', async () => {
     mockNextSpawn(createSpawnControl());
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
 
     const result = await client.callTool({
@@ -722,7 +701,7 @@ describe('run_tests — non-blocking status polling', () => {
   it('validates supplied workingDirectory before matching it to a runId', async () => {
     mockNextSpawn(createSpawnControl());
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
 
     const result = await client.callTool({
@@ -737,7 +716,7 @@ describe('run_tests — non-blocking status polling', () => {
   it('accepts runId with a matching supplied workingDirectory', async () => {
     mockNextSpawn(createSpawnControl(7777));
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+      await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
     );
 
     const status = parseTrackedRunStatusResult(
@@ -757,7 +736,7 @@ describe('run_tests — non-blocking status polling', () => {
     for (let i = 0; i < TRACKED_RUN_LIMIT_UNDER_TEST + 1; i++) {
       const run = mockNextSpawn(createSpawnControl(5_000 + i));
       const started = parseTrackedRunStatusResult(
-        await client.callTool({ name: 'run_tests', arguments: { wait: false } })
+        await client.callTool({ name: 'run_tests', arguments: { wait: false, detail: 'full' } })
       );
       if (i === 0) firstRunId = started.runId;
       lastRunId = started.runId;
@@ -782,8 +761,6 @@ describe('run_tests — non-blocking status polling', () => {
 });
 
 describe('get_run_status — response detail', () => {
-  const PROGRESS_FIELDS = ['runId', 'state', 'elapsedMs', 'progress', 'exitCode', 'error', 'stats'];
-
   beforeEach(() => {
     resetSpawnState();
     writeDefaultReport();
@@ -797,15 +774,12 @@ describe('get_run_status — response detail', () => {
   async function startRun() {
     const run = mockNextSpawn(createSpawnControl(2468));
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false, tag: '@smoke' } })
+      await client.callTool({
+        name: 'run_tests',
+        arguments: { wait: false, detail: 'full', tag: '@smoke' },
+      })
     );
     return { run, started };
-  }
-
-  async function poll(args: Record<string, unknown>) {
-    const result = await client.callTool({ name: 'get_run_status', arguments: args });
-    expect(result.isError).toBeFalsy();
-    return JSON.parse((result.content as TextContent[])[0].text) as Record<string, unknown>;
   }
 
   it('returns only essential monitoring fields for a running run by default', async () => {
@@ -873,7 +847,10 @@ describe('get_run_status — response detail', () => {
     mockProcessGroupSignalFailure();
     mockNextSpawn(createSpawnControl());
     const started = parseTrackedRunStatusResult(
-      await client.callTool({ name: 'run_tests', arguments: { wait: false, timeout: 1 } })
+      await client.callTool({
+        name: 'run_tests',
+        arguments: { wait: false, detail: 'full', timeout: 1 },
+      })
     );
     await vi.advanceTimersByTimeAsync(1);
 
@@ -977,4 +954,186 @@ describe('get_run_status — response detail', () => {
       expect(text).not.toContain('@smoke');
     }
   );
+});
+
+describe('run_tests — background launch detail', () => {
+  beforeEach(() => {
+    resetSpawnState();
+    deleteReport();
+  });
+
+  afterEach(() => {
+    cleanupSpawnState();
+    vi.restoreAllMocks();
+  });
+
+  async function launch(args: Record<string, unknown> = {}) {
+    const result = await client.callTool({
+      name: 'run_tests',
+      arguments: { wait: false, ...args },
+    });
+    expect(result.isError).toBeFalsy();
+    return result;
+  }
+
+  it('returns only progress fields by default', async () => {
+    mockNextSpawn(createSpawnControl(2468));
+
+    const result = await launch({ tag: '@smoke', timeout: 123_456 });
+    const data = parseProgressRunStatusResult(result);
+
+    expect(Object.keys(data)).toEqual(PROGRESS_FIELDS);
+    expect(data).toEqual({
+      runId: expect.stringMatching(/^run-/),
+      state: 'running',
+      elapsedMs: expect.any(Number),
+      progress: { current: null, total: null },
+      exitCode: null,
+      error: null,
+      stats: null,
+    });
+    const text = (result.content as TextContent[])[0].text;
+    for (const omitted of ['@smoke', 'results.json', 'startedAt']) {
+      expect(text).not.toContain(omitted);
+    }
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['progress', 'summary', 'failures'] as const)(
+    'returns progress fields for detail "%s"',
+    async (detail) => {
+      mockNextSpawn(createSpawnControl());
+
+      const data = parseProgressRunStatusResult(await launch({ detail }));
+
+      expect(Object.keys(data)).toEqual(PROGRESS_FIELDS);
+      expect(spawnMock.mock.calls[0][1]).toEqual(['playwright', 'test']);
+    }
+  );
+
+  it('returns every tracking field when detail is full', async () => {
+    mockNextSpawn(createSpawnControl(2468));
+
+    const started = parseTrackedRunStatusResult(await launch({ detail: 'full', tag: '@smoke' }));
+    const status = await poll({ runId: started.runId, detail: 'full' });
+
+    expect(Object.keys(started)).toEqual(Object.keys(status));
+    expect(started).toMatchObject({
+      tracking: true,
+      pid: 2468,
+      completedAt: null,
+      timeoutMs: 300_000,
+      signal: null,
+    });
+    expect(started.command.args).toEqual(['playwright', 'test', '--grep', '@smoke']);
+    expect(started.resultsFile.exists).toBe(false);
+  });
+
+  it('matches get_run_status for the same run state at both detail levels', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+    mockNextSpawn(createSpawnControl());
+    const progress = parseProgressRunStatusResult(await launch());
+    expect(await poll({ runId: progress.runId })).toEqual(progress);
+
+    mockNextSpawn(createSpawnControl());
+    const full = parseTrackedRunStatusResult(
+      await launch({ detail: 'full', workingDirectory: 'test/fixtures/pw-project' })
+    );
+    expect(await poll({ runId: full.runId, detail: 'full' })).toEqual(full);
+  });
+
+  it('tracks a default launch through completion with full metadata still available', async () => {
+    const run = mockNextSpawn(createSpawnControl(1357));
+    const { runId } = parseProgressRunStatusResult(await launch());
+
+    run.child.stderr.write(`${runId}[1/2]\n`);
+    expect((await poll({ runId })).progress).toEqual({ current: 1, total: 2 });
+
+    const running = parseTrackedRunStatusResult(
+      await client.callTool({ name: 'get_run_status', arguments: { runId, detail: 'full' } })
+    );
+    expect(running).toMatchObject({ runId, state: 'running', pid: 1357, tracking: true });
+
+    writeDefaultReport();
+    markReportUpdatedAfter(running.startedAt);
+    run.finish({ code: 0 });
+    await waitForRunEvents();
+
+    expect(await poll({ runId })).toEqual({
+      runId,
+      state: 'completed',
+      elapsedMs: expect.any(Number),
+      progress: { current: 2, total: 2 },
+      exitCode: 0,
+      error: null,
+      stats,
+    });
+    const completed = parseTrackedRunStatusResult(
+      await client.callTool({ name: 'get_run_status', arguments: { runId, detail: 'full' } })
+    );
+    expect(completed).toMatchObject({ runId, state: 'completed', pid: 1357, stats });
+    expect(completed.completedAt).toEqual(expect.any(String));
+    expect(completed.resultsFile.updatedAfterStart).toBe(true);
+  });
+
+  it('omits signal from a progress launch that failed to spawn', async () => {
+    spawnMock.mockImplementationOnce(() => {
+      throw new Error('spawn threw');
+    });
+
+    const data = parseProgressRunStatusResult(await launch());
+
+    expect(data).not.toHaveProperty('signal');
+    expect(data).toMatchObject({ state: 'failed', exitCode: null });
+    expect(data.error).toContain('spawn threw');
+  });
+
+  it('keeps launch errors identical for every detail value', async () => {
+    const details = [undefined, 'progress', 'full', 'summary', 'failures'];
+    const errorsFor = async (args: Record<string, unknown>) => {
+      const texts = new Set<string>();
+      for (const detail of details) {
+        const result = await client.callTool({
+          name: 'run_tests',
+          arguments: { wait: false, ...args, detail },
+        });
+        expect(result.isError).toBe(true);
+        texts.add((result.content as TextContent[])[0].text);
+      }
+      expect(texts.size).toBe(1);
+      return [...texts][0];
+    };
+
+    expect(await errorsFor({ spec: '../../etc/passwd' })).toContain('within the project directory');
+    expect(await errorsFor({ env: { ENV: 'staging' } })).toMatch(/^ERROR: /);
+    expect(await errorsFor({ workingDirectory: '/' })).toMatch(/^ERROR: /);
+    expect(spawnMock).not.toHaveBeenCalled();
+
+    const workingDirectories = [
+      '.',
+      'test',
+      'test/fixtures',
+      'test/fixtures/test-results',
+      'test/fixtures/pw-project',
+    ];
+    // Fill the active-run limit with launches at both background detail levels.
+    const runIds: string[] = [];
+    for (let i = 0; i < ACTIVE_RUN_LIMIT_UNDER_TEST; i++) {
+      mockNextSpawn(createSpawnControl(6_000 + i));
+      const args = { workingDirectory: workingDirectories[i] };
+      runIds.push(
+        i % 2 === 0
+          ? (parseProgressRunStatusResult(await launch(args)).runId as string)
+          : parseTrackedRunStatusResult(await launch({ ...args, detail: 'full' })).runId
+      );
+    }
+
+    const active = await errorsFor({});
+    expect(active).toContain('already running');
+    expect(active).toContain(runIds[0]);
+    expect(
+      await errorsFor({ workingDirectory: workingDirectories[ACTIVE_RUN_LIMIT_UNDER_TEST] })
+    ).toContain('Too many active Playwright runs');
+    expect(spawnMock).toHaveBeenCalledTimes(ACTIVE_RUN_LIMIT_UNDER_TEST);
+  });
 });

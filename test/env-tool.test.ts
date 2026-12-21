@@ -169,7 +169,7 @@ describe('run_tests wait=false — env merge and status redaction', () => {
     const started = parseTrackedRunStatusResult(
       await allowedClient.callTool({
         name: 'run_tests',
-        arguments: { wait: false, env: { ENV: 'staging' } },
+        arguments: { wait: false, detail: 'full', env: { ENV: 'staging' } },
       })
     );
 

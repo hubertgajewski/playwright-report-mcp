@@ -924,6 +924,36 @@ describe('run_tests — response detail', () => {
     }
   );
 
+  it.each([undefined, 'summary', 'failures', 'full'] as const)(
+    'returns the same foreground response with wait true and wait omitted (detail %s)',
+    async (detail) => {
+      const omitted = await client.callTool({ name: 'run_tests', arguments: { detail } });
+      const waited = await client.callTool({
+        name: 'run_tests',
+        arguments: { detail, wait: true },
+      });
+
+      expect(waited.isError).toBeFalsy();
+      expect(waited.content).toEqual(omitted.content);
+    }
+  );
+
+  it.each([{}, { wait: true }])(
+    'rejects detail "progress" for a foreground run before spawning Playwright (%o)',
+    async (args) => {
+      const result = await client.callTool({
+        name: 'run_tests',
+        arguments: { ...args, detail: 'progress' },
+      });
+
+      expect(result.isError).toBe(true);
+      expect((result.content as TextContent[])[0].text).toBe(
+        'ERROR: detail "progress" applies only to background runs (wait: false).'
+      );
+      expect(spawnSyncMock).not.toHaveBeenCalled();
+    }
+  );
+
   it.each([
     ['detail', { detail: 'verbose' }],
     ['pretty', { pretty: 'yes' }],
