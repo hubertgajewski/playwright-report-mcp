@@ -10,6 +10,9 @@ import {
   type ResultsFileStatus,
 } from './results.js';
 
+export const RUN_STATUS_DETAIL_LEVELS = ['progress', 'full'] as const;
+export type RunStatusDetail = (typeof RUN_STATUS_DETAIL_LEVELS)[number];
+
 const MAX_ACTIVE_RUNS = 4;
 const MAX_TRACKED_RUNS = 50;
 const KILL_ESCALATION_MS = 5_000;
@@ -71,6 +74,34 @@ function terminalProgressFromStats(stats: PwReport['stats'] | null): RunProgress
   if (!stats) return null;
   const total = stats.expected + stats.unexpected + (stats.flaky ?? 0) + stats.skipped;
   return { current: total, total };
+}
+
+interface FullRunStatus {
+  runId: string | null;
+  state: TrackedRunState | 'idle';
+  elapsedMs: number;
+  progress: RunProgress;
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  error: string | null;
+  stats: PwReport['stats'] | null;
+}
+
+// Project the essential monitoring fields from the full status so shared fields
+// always carry identical values. A terminating signal is only present when set.
+function statusForDetail<T extends FullRunStatus>(status: T, detail: RunStatusDetail) {
+  if (detail === 'full') return status;
+  const { runId, state, elapsedMs, progress, exitCode, signal, error, stats } = status;
+  return {
+    runId,
+    state,
+    elapsedMs,
+    progress,
+    exitCode,
+    ...(signal !== null ? { signal } : {}),
+    error,
+    stats,
+  };
 }
 
 function signalProcessTree(child: ReturnType<typeof spawn>, signal: NodeJS.Signals) {
@@ -244,7 +275,11 @@ export class RunTracker {
     return { run };
   }
 
-  runStatus(run: TrackedRun) {
+  runStatus(run: TrackedRun, detail: RunStatusDetail = 'full') {
+    return statusForDetail(this.fullRunStatus(run), detail);
+  }
+
+  private fullRunStatus(run: TrackedRun) {
     const resultsFile = run.resultsFile ?? resultsFileStatus(this.config, run.cwd, run.startedAtMs);
     const endedAtMs = run.completedAt ? Date.parse(run.completedAt) : Date.now();
     const stats =
@@ -290,7 +325,11 @@ export class RunTracker {
     return run.liveStats;
   }
 
-  idleStatus(cwd: string) {
+  idleStatus(cwd: string, detail: RunStatusDetail = 'full') {
+    return statusForDetail(this.fullIdleStatus(cwd), detail);
+  }
+
+  private fullIdleStatus(cwd: string) {
     return {
       runId: null,
       state: 'idle' as const,

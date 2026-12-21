@@ -188,7 +188,7 @@ describe('run_tests wait=false — env merge and status redaction', () => {
     const status = parseTrackedRunStatusResult(
       await allowedClient.callTool({
         name: 'get_run_status',
-        arguments: { runId: started.runId },
+        arguments: { detail: 'full', runId: started.runId },
       })
     );
     expect(status.command).toEqual(started.command);
