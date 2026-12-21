@@ -5,12 +5,15 @@ import {
   ALLOWED_DIRS,
   client,
   deleteReport,
+  parseRunTestsFailuresResult,
   parseRunTestsResult,
+  parseRunTestsSummaryResult,
   resultsDir,
   setupMcpClient,
   spawnSyncMock,
   spawnSyncResult,
   stats,
+  suites,
   trySymlink,
   writeCustomReport,
   writeDefaultReport,
@@ -232,9 +235,11 @@ describe('run_tests — missing results.json', () => {
   });
 });
 
-describe('run_tests — happy-path summarization', () => {
+describe('run_tests — full detail summarization', () => {
   it('returns stats and per-test statuses sourced from the last results.json', async () => {
-    const data = parseRunTestsResult(await client.callTool({ name: 'run_tests', arguments: {} }));
+    const data = parseRunTestsResult(
+      await client.callTool({ name: 'run_tests', arguments: { detail: 'full' } })
+    );
     expect(data.stats).toEqual(stats);
     expect(data.tests).toHaveLength(2);
     const byTitle = Object.fromEntries(data.tests.map((t) => [t.title, t]));
@@ -421,7 +426,9 @@ describe('run_tests — edge cases in spawn result', () => {
 
   it('reports exitCode -1 when spawn result has null status', async () => {
     spawnSyncMock.mockReturnValueOnce(spawnSyncResult({ status: null }));
-    const data = parseRunTestsResult(await client.callTool({ name: 'run_tests', arguments: {} }));
+    const data = parseRunTestsResult(
+      await client.callTool({ name: 'run_tests', arguments: { detail: 'full' } })
+    );
     expect(data.exitCode).toBe(-1);
   });
 
@@ -444,7 +451,9 @@ describe('run_tests — edge cases in spawn result', () => {
       ],
       stats: { expected: 1, unexpected: 0, skipped: 0, duration: 0 },
     });
-    const data = parseRunTestsResult(await client.callTool({ name: 'run_tests', arguments: {} }));
+    const data = parseRunTestsResult(
+      await client.callTool({ name: 'run_tests', arguments: { detail: 'full' } })
+    );
     expect(data.tests[0].results[0]).toMatchObject({
       project: 'Chromium',
       status: 'unknown',
@@ -485,4 +494,473 @@ describe('run_tests — edge cases in spawn result', () => {
     expect(result.isError).toBe(true);
     expect((result.content as TextContent[])[0].text).toContain('results.json was invalid');
   });
+});
+
+// One spec per Playwright outcome. `test.status` is the outcome Playwright
+// assigns; the final attempt status alone cannot tell an expected failure from
+// a real one, or an unexpected pass from an ordinary pass.
+const outcomeStats = { expected: 3, unexpected: 3, flaky: 1, skipped: 1, duration: 9000 };
+const outcomeReport = {
+  suites: [
+    {
+      title: 'outcomes.spec.ts',
+      file: 'tests/outcomes.spec.ts',
+      specs: [
+        {
+          title: 'passes',
+          file: 'tests/outcomes.spec.ts',
+          line: 3,
+          ok: true,
+          tests: [
+            {
+              projectName: 'Chromium',
+              status: 'expected',
+              results: [{ status: 'passed', duration: 100, attachments: [] }],
+            },
+          ],
+        },
+        {
+          title: 'fails',
+          file: 'tests/outcomes.spec.ts',
+          line: 7,
+          ok: false,
+          tests: [
+            {
+              projectName: 'Chromium',
+              status: 'unexpected',
+              results: [
+                {
+                  status: 'timedOut',
+                  duration: 150,
+                  error: { message: 'first attempt timed out' },
+                  attachments: [],
+                },
+                {
+                  status: 'failed',
+                  duration: 200,
+                  error: { message: 'Expected 1 element, received 0' },
+                  attachments: [],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          title: 'is skipped',
+          file: 'tests/outcomes.spec.ts',
+          line: 11,
+          ok: true,
+          tests: [
+            {
+              projectName: 'Chromium',
+              status: 'skipped',
+              results: [{ status: 'skipped', duration: 0, attachments: [] }],
+            },
+          ],
+        },
+        {
+          title: 'fails as expected',
+          file: 'tests/outcomes.spec.ts',
+          line: 15,
+          ok: true,
+          tests: [
+            {
+              projectName: 'Chromium',
+              status: 'expected',
+              results: [
+                {
+                  status: 'failed',
+                  duration: 300,
+                  error: { message: 'marked with test.fail()' },
+                  attachments: [],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          title: 'passes unexpectedly',
+          file: 'tests/outcomes.spec.ts',
+          line: 19,
+          ok: false,
+          tests: [
+            {
+              projectName: 'Chromium',
+              status: 'unexpected',
+              results: [{ status: 'passed', duration: 400, attachments: [] }],
+            },
+          ],
+        },
+        {
+          title: 'recovers on retry',
+          file: 'tests/outcomes.spec.ts',
+          line: 23,
+          ok: true,
+          tests: [
+            {
+              projectName: 'Chromium',
+              status: 'flaky',
+              results: [
+                {
+                  status: 'failed',
+                  duration: 500,
+                  error: { message: 'first attempt failed' },
+                  attachments: [],
+                },
+                {
+                  status: 'timedOut',
+                  duration: 600,
+                  error: { message: 'second attempt timed out' },
+                  attachments: [],
+                },
+                { status: 'passed', duration: 700, attachments: [] },
+              ],
+            },
+          ],
+        },
+      ],
+      suites: [
+        {
+          title: 'nested group',
+          specs: [
+            {
+              title: 'fails in one project only',
+              file: 'tests/outcomes.spec.ts',
+              line: 30,
+              ok: false,
+              tests: [
+                {
+                  projectName: 'Chromium',
+                  status: 'expected',
+                  results: [{ status: 'passed', duration: 800, attachments: [] }],
+                },
+                {
+                  projectName: 'Firefox',
+                  status: 'unexpected',
+                  results: [
+                    {
+                      status: 'timedOut',
+                      duration: 900,
+                      error: { message: 'Test timeout of 30000ms exceeded.' },
+                      attachments: [],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+  stats: outcomeStats,
+};
+
+describe('run_tests — response detail', () => {
+  beforeEach(() => {
+    spawnSyncMock.mockClear();
+    writeCustomReport(outcomeReport);
+  });
+  afterEach(() => writeDefaultReport());
+
+  it('returns only exitCode and stats for detail "summary"', async () => {
+    spawnSyncMock.mockReturnValueOnce(spawnSyncResult({ status: 1 }));
+    const data = parseRunTestsSummaryResult(
+      await client.callTool({ name: 'run_tests', arguments: { detail: 'summary' } })
+    );
+    expect(data).toEqual({ exitCode: 1, stats: outcomeStats });
+  });
+
+  it('defaults to failures detail with every unexpected test and the flaky tests', async () => {
+    spawnSyncMock.mockReturnValueOnce(spawnSyncResult({ status: 1 }));
+    const data = parseRunTestsFailuresResult(
+      await client.callTool({ name: 'run_tests', arguments: {} })
+    );
+    expect(data).toEqual({
+      exitCode: 1,
+      stats: outcomeStats,
+      failures: [
+        {
+          title: 'fails',
+          file: 'tests/outcomes.spec.ts',
+          line: 7,
+          project: 'Chromium',
+          status: 'failed',
+          error: 'Expected 1 element, received 0',
+        },
+        {
+          title: 'passes unexpectedly',
+          file: 'tests/outcomes.spec.ts',
+          line: 19,
+          project: 'Chromium',
+          status: 'passed',
+          error: null,
+        },
+        {
+          title: 'fails in one project only',
+          file: 'tests/outcomes.spec.ts',
+          line: 30,
+          project: 'Firefox',
+          status: 'timedOut',
+          error: 'Test timeout of 30000ms exceeded.',
+        },
+      ],
+      flaky: [
+        {
+          title: 'recovers on retry',
+          file: 'tests/outcomes.spec.ts',
+          line: 23,
+          project: 'Chromium',
+          retries: 2,
+        },
+      ],
+    });
+  });
+
+  it("reports each test's own file and line, while full detail keeps the suite file", async () => {
+    const unexpected = (title: string, file: string, line: number) => ({
+      title,
+      file,
+      line,
+      ok: false,
+      tests: [
+        {
+          projectName: 'Chromium',
+          status: 'unexpected',
+          results: [{ status: 'failed', duration: 1, error: { message: 'boom' }, attachments: [] }],
+        },
+      ],
+    });
+    writeCustomReport({
+      suites: [
+        {
+          title: 'generated.spec.ts',
+          file: 'tests/generated.spec.ts',
+          specs: [unexpected('declared by a helper', 'tests/helpers/shared.ts', 42)],
+        },
+        { title: 'no file', specs: [unexpected('suite has no file', 'tests/orphan.spec.ts', 7)] },
+      ],
+      stats: { expected: 0, unexpected: 2, skipped: 0, duration: 2 },
+    });
+
+    const failures = parseRunTestsFailuresResult(
+      await client.callTool({ name: 'run_tests', arguments: {} })
+    ).failures;
+    expect(failures.map(({ title, file, line }) => ({ title, file, line }))).toEqual([
+      { title: 'declared by a helper', file: 'tests/helpers/shared.ts', line: 42 },
+      { title: 'suite has no file', file: 'tests/orphan.spec.ts', line: 7 },
+    ]);
+
+    const full = parseRunTestsResult(
+      await client.callTool({ name: 'run_tests', arguments: { detail: 'full' } })
+    );
+    expect(full.tests.map((t) => t.file)).toEqual(['tests/generated.spec.ts', '']);
+  });
+
+  it('reports the thrown value when a test throws something that is not an Error', async () => {
+    // Playwright serializes non-Error throws as { value: util.inspect(thrown) }, with no message.
+    writeCustomReport({
+      suites: [
+        {
+          title: 'throws.spec.ts',
+          file: 'tests/throws.spec.ts',
+          specs: [
+            {
+              title: 'throws a string',
+              file: 'tests/throws.spec.ts',
+              line: 3,
+              ok: false,
+              tests: [
+                {
+                  projectName: 'Chromium',
+                  status: 'unexpected',
+                  results: [
+                    {
+                      status: 'failed',
+                      duration: 1,
+                      error: { value: "'something failed'" },
+                      attachments: [],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      stats: { expected: 0, unexpected: 1, skipped: 0, duration: 1 },
+    });
+
+    const failures = parseRunTestsFailuresResult(
+      await client.callTool({ name: 'run_tests', arguments: {} })
+    ).failures;
+    expect(failures[0].error).toBe("'something failed'");
+
+    const full = parseRunTestsResult(
+      await client.callTool({ name: 'run_tests', arguments: { detail: 'full' } })
+    );
+    expect(full.tests[0].results[0].error).toBeNull();
+  });
+
+  it('returns the same failures response when detail "failures" is explicit', async () => {
+    const implicit = await client.callTool({ name: 'run_tests', arguments: {} });
+    const explicit = await client.callTool({
+      name: 'run_tests',
+      arguments: { detail: 'failures' },
+    });
+    expect(explicit.content).toEqual(implicit.content);
+  });
+
+  it('returns an empty failures array and omits flaky for a healthy run', async () => {
+    writeCustomReport({
+      suites: [{ ...suites[0], specs: [suites[0].specs[0]] }],
+      stats: { expected: 1, unexpected: 0, flaky: 0, skipped: 0, duration: 800 },
+    });
+    const data = parseRunTestsFailuresResult(
+      await client.callTool({ name: 'run_tests', arguments: {} })
+    );
+    expect(data).toEqual({
+      exitCode: 0,
+      stats: { expected: 1, unexpected: 0, flaky: 0, skipped: 0, duration: 800 },
+      failures: [],
+    });
+    expect(data).not.toHaveProperty('flaky');
+  });
+
+  it('returns error messages and failure lists without truncation', async () => {
+    const longMessage = 'x'.repeat(50_000);
+    const specs = Array.from({ length: 300 }, (_, i) => ({
+      title: `failing ${i}`,
+      file: 'tests/many.spec.ts',
+      line: i + 1,
+      ok: false,
+      tests: [
+        {
+          projectName: 'Chromium',
+          status: 'unexpected',
+          results: [
+            { status: 'failed', duration: 1, error: { message: longMessage }, attachments: [] },
+          ],
+        },
+      ],
+    }));
+    writeCustomReport({
+      suites: [{ title: 'many.spec.ts', file: 'tests/many.spec.ts', specs }],
+      stats: { expected: 0, unexpected: 300, skipped: 0, duration: 300 },
+    });
+    const data = parseRunTestsFailuresResult(
+      await client.callTool({ name: 'run_tests', arguments: {} })
+    );
+    expect(data.failures).toHaveLength(300);
+    expect(data.failures.every((f) => f.error === longMessage)).toBe(true);
+  });
+
+  it('preserves the previous full response byte-for-byte with detail "full" and pretty true', async () => {
+    writeDefaultReport();
+    const result = await client.callTool({
+      name: 'run_tests',
+      arguments: { detail: 'full', pretty: true },
+    });
+    const previous = {
+      exitCode: 0,
+      stats,
+      tests: [
+        {
+          title: 'login succeeds',
+          file: 'tests/auth.spec.ts',
+          ok: true,
+          results: [{ project: 'Chromium', status: 'passed', duration: 800, error: null }],
+        },
+        {
+          title: 'login fails with wrong password',
+          file: 'tests/auth.spec.ts',
+          ok: false,
+          results: [
+            {
+              project: 'Chromium',
+              status: 'failed',
+              duration: 3200,
+              error: "Expected: 'Welcome'\nReceived: 'Login failed'",
+            },
+          ],
+        },
+      ],
+    };
+    expect((result.content as TextContent[])[0].text).toBe(JSON.stringify(previous, null, 2));
+  });
+
+  it('includes every test and project in full detail', async () => {
+    const data = parseRunTestsResult(
+      await client.callTool({ name: 'run_tests', arguments: { detail: 'full' } })
+    );
+    expect(data.stats).toEqual(outcomeStats);
+    expect(data.tests.map((t) => t.title)).toEqual([
+      'passes',
+      'fails',
+      'is skipped',
+      'fails as expected',
+      'passes unexpectedly',
+      'recovers on retry',
+      'fails in one project only',
+    ]);
+    expect(data.tests.at(-1)!.results.map((r) => r.project)).toEqual(['Chromium', 'Firefox']);
+  });
+
+  it.each(['summary', 'failures', 'full'] as const)(
+    'returns compact JSON by default and identical pretty JSON on request (%s)',
+    async (detail) => {
+      const compact = (
+        (await client.callTool({ name: 'run_tests', arguments: { detail } }))
+          .content as TextContent[]
+      )[0].text;
+      const pretty = (
+        (await client.callTool({ name: 'run_tests', arguments: { detail, pretty: true } }))
+          .content as TextContent[]
+      )[0].text;
+
+      const parsed: unknown = JSON.parse(compact);
+      expect(compact).toBe(JSON.stringify(parsed));
+      expect(pretty).toBe(JSON.stringify(parsed, null, 2));
+      expect(JSON.parse(pretty)).toEqual(parsed);
+    }
+  );
+
+  it.each([
+    ['detail', { detail: 'verbose' }],
+    ['pretty', { pretty: 'yes' }],
+  ])('rejects an unsupported %s value before spawning Playwright', async (_, args) => {
+    const result = await client.callTool({ name: 'run_tests', arguments: args });
+    expect(result.isError).toBe(true);
+    expect(spawnSyncMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['summary', 'failures', 'full'] as const)(
+    'keeps timeout, missing-report, and invalid-report errors for detail "%s"',
+    async (detail) => {
+      const timeoutError = Object.assign(new Error('spawnSync npx ETIMEDOUT'), {
+        code: 'ETIMEDOUT',
+      });
+      spawnSyncMock.mockReturnValueOnce(
+        spawnSyncResult({ status: null, signal: 'SIGTERM', error: timeoutError })
+      );
+      const timedOut = await client.callTool({
+        name: 'run_tests',
+        arguments: { detail, timeout: 1000 },
+      });
+      expect(timedOut.isError).toBe(true);
+      expect((timedOut.content as TextContent[])[0].text).toContain('exceeded the 1000ms timeout');
+
+      deleteReport();
+      spawnSyncMock.mockReturnValueOnce(spawnSyncResult({ status: 1, stderr: 'reporter crashed' }));
+      const missing = await client.callTool({ name: 'run_tests', arguments: { detail } });
+      expect(missing.isError).toBe(true);
+      expect((missing.content as TextContent[])[0].text).toContain('results.json was not found');
+      expect((missing.content as TextContent[])[0].text).toContain('reporter crashed');
+
+      writeCustomReport({ suites: 'not-an-array', stats: outcomeStats });
+      const invalid = await client.callTool({ name: 'run_tests', arguments: { detail } });
+      expect(invalid.isError).toBe(true);
+      expect((invalid.content as TextContent[])[0].text).toContain('results.json was invalid');
+    }
+  );
 });

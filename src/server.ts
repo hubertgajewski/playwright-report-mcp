@@ -13,7 +13,8 @@ import {
   findSpec,
   parseListJson,
   readLastReportResult,
-  summarizeReport,
+  RUN_TESTS_DETAIL_LEVELS,
+  summarizeRunReport,
   type PwReport,
 } from './results.js';
 import { RunTracker } from './run-tracker.js';
@@ -28,8 +29,9 @@ function runPlaywright(cmd: string[], cwd: string, timeoutMs: number, env: NodeJ
   });
 }
 
-function ok(data: unknown) {
-  return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
+function ok(data: unknown, pretty = true) {
+  const text = pretty ? JSON.stringify(data, null, 2) : JSON.stringify(data);
+  return { content: [{ type: 'text' as const, text }] };
 }
 
 function err(message: string) {
@@ -189,7 +191,8 @@ export function createServer(options: CreateServerOptions = {}) {
   server.registerTool(
     'run_tests',
     {
-      description: 'Run Playwright tests and return structured results.',
+      description:
+        'Run Playwright tests and return structured results. Foreground runs return compact JSON with exitCode, stats, unexpected failures, and flaky tests by default; set detail to "full" for every test result.',
       inputSchema: z.object({
         workingDirectory: workingDirectoryField,
         spec: z.string().optional().describe('Spec file path, e.g. tests/navigation.spec.ts'),
@@ -252,6 +255,18 @@ export function createServer(options: CreateServerOptions = {}) {
           ])
           .optional()
           .describe('Force Playwright tracing mode, overriding playwright.config.ts.'),
+        detail: z
+          .enum(RUN_TESTS_DETAIL_LEVELS)
+          .default('failures')
+          .describe(
+            'Foreground response detail. "summary": exitCode and stats only. "failures" (default): adds every unexpected test with its final error, plus flaky tests. "full": every test result for every project. Ignored when wait is false.'
+          ),
+        pretty: z
+          .boolean()
+          .default(false)
+          .describe(
+            'Pretty-print the foreground response with two-space indentation. Defaults to compact JSON. Ignored when wait is false.'
+          ),
       }),
     },
     async ({
@@ -268,6 +283,8 @@ export function createServer(options: CreateServerOptions = {}) {
       maxFailures,
       env,
       trace,
+      detail,
+      pretty,
     }) => {
       return withWorkingDir(config, workingDirectory, async (wd) => {
         const childEnv = validateEnvOverrides(config.allowedEnv, env);
@@ -315,7 +332,7 @@ export function createServer(options: CreateServerOptions = {}) {
         });
         if (!report.ok) return report.response;
 
-        return ok(summarizeReport(report.report, result.status ?? -1));
+        return ok(summarizeRunReport(report.report, result.status ?? -1, detail), pretty);
       });
     }
   );

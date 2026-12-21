@@ -184,8 +184,50 @@ Runs the Playwright test suite and returns structured pass/fail results.
 | `maxFailures`      | integer (optional) | Stop the run after this many failures. Positive integer.                                                                                                                                                                                                        |
 | `env`              | object (optional)  | String-to-string map merged onto the Playwright child environment. Each key must be listed in `PW_ALLOWED_ENV`. Dangerous and secret names are always rejected. See [Environment overrides](#environment-overrides).                                            |
 | `trace`            | enum (optional)    | Force Playwright tracing mode, overriding `playwright.config.ts`. One of `on`, `off`, `on-first-retry`, `on-all-retries`, `retain-on-failure`, `retain-on-first-failure`, `retain-on-failure-and-retries`.                                                      |
+| `detail`           | enum (optional)    | Foreground response detail: `summary`, `failures`, or `full`. Defaults to `failures`. Ignored when `wait` is `false`. See [Response detail](#response-detail).                                                                                                  |
+| `pretty`           | boolean (optional) | Pretty-print the foreground response with two-space indentation. Defaults to `false` (compact JSON). Ignored when `wait` is `false`.                                                                                                                            |
 
-Returns: exit code, run stats, and a summary of all tests with status, duration, and error per project.
+Returns: exit code, run stats, and the individual results selected by `detail`, as compact JSON unless `pretty` is `true`.
+
+#### Response detail
+
+`failures` selects tests by Playwright's own test outcome (`expected`, `unexpected`, `flaky`, `skipped`), so an expected failure (`test.fail()`) is not reported as a failure, an unexpected pass is, and a test that passes on retry is listed as flaky. Each entry's `file` and `line` are the test's own declaration. `full` lists the final attempt for every test and project. `stats` contains Playwright's `expected`, `unexpected`, `flaky` (when reported), `skipped`, and `duration` counts; other report statistics fields are not included.
+
+| `detail`             | Response                                                                                                                                                                                                                                                                                                                                                                        |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `summary`            | `exitCode` and `stats` only.                                                                                                                                                                                                                                                                                                                                                    |
+| `failures` (default) | `exitCode`, `stats`, and `failures`: one entry per unexpected test and project with `title`, `file`, `line`, `project`, the final attempt `status`, and its full `error` message (`null` when there is none, e.g. an unexpected pass). `failures` is `[]` when nothing was unexpected. Adds `flaky` (with `retries`) only when a test recovered on retry. Nothing is truncated. |
+| `full`               | The previous default structure: `exitCode`, `stats`, and `tests` with every spec and its per-project `status`, `duration`, and `error`.                                                                                                                                                                                                                                         |
+
+```json
+{
+  "exitCode": 1,
+  "stats": { "expected": 257, "unexpected": 1, "flaky": 1, "skipped": 17, "duration": 338089 },
+  "failures": [
+    {
+      "title": "hydrates the homepage without errors",
+      "file": "landing-rendering.spec.ts",
+      "line": 29,
+      "project": "chromium",
+      "status": "failed",
+      "error": "Expected 1 element, received 0"
+    }
+  ],
+  "flaky": [
+    {
+      "title": "loads the cart",
+      "file": "cart.spec.ts",
+      "line": 12,
+      "project": "chromium",
+      "retries": 1
+    }
+  ]
+}
+```
+
+The example is pretty-printed for readability; the default response is the same data as single-line JSON. Use `get_failed_tests` for attachment paths of failed tests.
+
+> **Breaking change (3.x → next):** a foreground `run_tests` call now returns `failures` as compact JSON instead of a pretty-printed `tests` array for every test. To keep the previous response exactly, pass `"detail": "full", "pretty": true`. Background runs (`wait: false`), `get_run_status`, and the other tools are unchanged.
 
 When `wait` is `false`, returns immediately with `runId`, process metadata, compact numeric progress, and current `results.json` status. Poll `get_run_status` with that `runId` until `state` is `completed`, `failed`, or `timedOut`. Polls exclude raw stdout and stderr. The server allows one active tracked run per working directory, caps active tracked runs globally, and keeps a bounded history of recent terminal runs, so very old `runId` values can expire.
 
