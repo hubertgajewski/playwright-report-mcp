@@ -2,14 +2,19 @@ import {
   client,
   deleteReport,
   FINAL_ERROR_CASES,
+  MULTI_ERROR_CASES,
   parseFailedTestsResult,
+  parseFullFailedTestsResult,
   setupMcpClient,
   suites,
   writeCustomReport,
   writeDefaultReport,
   writeReportWithFinalError,
+  writeReportWithFinalErrors,
+  writeReportWithRetriedErrors,
 } from './helpers/mcp.js';
-import type { TextContent } from './helpers/mcp.js';
+import type { FailedTestsResult, FullFailedTestsResult, TextContent } from './helpers/mcp.js';
+import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 setupMcpClient();
@@ -43,7 +48,7 @@ describe('get_failed_tests', () => {
   });
 
   it('returns the original attachment path in full mode', async () => {
-    const full = parseFailedTestsResult(
+    const full = parseFullFailedTestsResult(
       await client.callTool({ name: 'get_failed_tests', arguments: { detail: 'full' } })
     );
     const { name, path } = suites[0].specs[1].tests[0].results[0].attachments[0];
@@ -102,13 +107,17 @@ describe('get_failed_tests — invalid report', () => {
   });
 });
 
-describe.each(['brief', 'full'])('get_failed_tests — %s detail', (detail) => {
+describe.each(['brief', 'full'] as const)('get_failed_tests — %s detail', (detail) => {
   afterEach(() => writeDefaultReport());
 
-  async function getFailures() {
-    return parseFailedTestsResult(
-      await client.callTool({ name: 'get_failed_tests', arguments: { detail } })
-    );
+  async function getFailures(): Promise<FailedTestsResult | FullFailedTestsResult> {
+    const result = await client.callTool({ name: 'get_failed_tests', arguments: { detail } });
+    return detail === 'brief' ? parseFailedTestsResult(result) : parseFullFailedTestsResult(result);
+  }
+
+  /** The error representation for `detail`: brief keeps one string, full lists every error. */
+  function expectedError(error: string | null) {
+    return detail === 'brief' ? { error } : { errors: error === null ? [] : [error] };
   }
 
   it('returns an empty list for an empty report', async () => {
@@ -124,8 +133,10 @@ describe.each(['brief', 'full'])('get_failed_tests — %s detail', (detail) => {
       'Expected: \x1b[32m42\x1b[39m\nReceived: \x1b[31m0\x1b[0m\n    at tests/x.spec.ts:3:9';
     writeReportWithFinalError({ [field]: formatted });
     const data = await getFailures();
-    expect(data.tests[0].failures[0].error).toBe(
-      detail === 'full' ? formatted : 'Expected: 42\nReceived: 0\n    at tests/x.spec.ts:3:9'
+    expect(data.tests[0].failures[0]).toMatchObject(
+      expectedError(
+        detail === 'full' ? formatted : 'Expected: 42\nReceived: 0\n    at tests/x.spec.ts:3:9'
+      )
     );
   });
 
@@ -134,10 +145,10 @@ describe.each(['brief', 'full'])('get_failed_tests — %s detail', (detail) => {
     const data = await getFailures();
     expect(data.failedCount).toBe(1);
     expect(data.tests[0].failures[0].attachments).toEqual([]);
-    expect(data.tests[0].failures[0].error).toBe(expected);
+    expect(data.tests[0].failures[0]).toMatchObject(expectedError(expected));
   });
 
-  it('returns null error when the failing result has no error object', async () => {
+  it('reports no error when the failing result has no error object', async () => {
     writeCustomReport({
       suites: [
         {
@@ -164,7 +175,7 @@ describe.each(['brief', 'full'])('get_failed_tests — %s detail', (detail) => {
     });
     const data = await getFailures();
     expect(data.tests[0].failures[0].attachments).toEqual([]);
-    expect(data.tests[0].failures[0].error).toBeNull();
+    expect(data.tests[0].failures[0]).toMatchObject(expectedError(null));
   });
 
   it('reports an unexpected project with unknown attempt status when there are no attempts', async () => {
@@ -189,7 +200,33 @@ describe.each(['brief', 'full'])('get_failed_tests — %s detail', (detail) => {
     const data = await getFailures();
     expect(data.failedCount).toBe(1);
     expect(data.tests[0].failures).toEqual([
-      { project: 'Chromium', status: 'unknown', error: null, attachments: [] },
+      { project: 'Chromium', status: 'unknown', ...expectedError(null), attachments: [] },
     ]);
+  });
+
+  it.each(MULTI_ERROR_CASES)(
+    'reports the error representation for $name',
+    async ({ error, errors }) => {
+      writeReportWithFinalErrors(error, errors);
+      const failure = (await getFailures()).tests[0].failures[0];
+      expect(failure).toMatchObject(
+        detail === 'full' ? { errors } : { error: stripVTControlCharacters(error) }
+      );
+    }
+  );
+
+  it('falls back to the singular error once when errors is empty', async () => {
+    writeReportWithFinalErrors('only error', []);
+    const failure = (await getFailures()).tests[0].failures[0];
+    expect(failure).toMatchObject(expectedError('only error'));
+  });
+
+  it('returns only errors from the final attempt', async () => {
+    writeReportWithRetriedErrors();
+    const failure = (await getFailures()).tests[0].failures[0];
+    expect(failure).toMatchObject({
+      status: 'timedOut',
+      ...(detail === 'full' ? { errors: ['final A', 'final B'] } : { error: 'final A' }),
+    });
   });
 });

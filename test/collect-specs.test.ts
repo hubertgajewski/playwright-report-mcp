@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { collectSpecs } from '../src/results.js';
+import { collectSpecs, resultErrorTexts } from '../src/results.js';
 
 type SuiteArg = Parameters<typeof collectSpecs>[0][number];
 
@@ -75,5 +75,28 @@ describe('collectSpecs', () => {
       { title: 'no-specs-field', file: 'tests/x.spec.ts' } as unknown as SuiteArg,
     ]);
     expect(result).toEqual([]);
+  });
+});
+
+describe('resultErrorTexts', () => {
+  const result = (errors: Array<{ message?: string }>) => ({
+    status: 'failed' as const,
+    duration: 1,
+    attachments: [],
+    error: { message: 'singular' },
+    errors,
+  });
+
+  it('skips entries without a message', () => {
+    expect(resultErrorTexts(result([{}, { message: 'second' }]))).toEqual(['second']);
+  });
+
+  it('falls back to the singular error when no entry has a message', () => {
+    expect(resultErrorTexts(result([{}]))).toEqual(['singular']);
+  });
+
+  it('returns messages from errors when the singular error is absent', () => {
+    const { error: _omitted, ...withoutError } = result([{ message: 'only in errors' }]);
+    expect(resultErrorTexts(withoutError)).toEqual(['only in errors']);
   });
 });

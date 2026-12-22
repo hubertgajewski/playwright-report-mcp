@@ -6,7 +6,9 @@ import {
   client,
   deleteReport,
   FINAL_ERROR_CASES,
+  MULTI_ERROR_CASES,
   parseFailedTestsResult,
+  parseFullFailedTestsResult,
   parseRunTestsFailuresResult,
   parseRunTestsResult,
   parseRunTestsSummaryResult,
@@ -20,6 +22,9 @@ import {
   writeCustomReport,
   writeDefaultReport,
   writeReportWithFinalError,
+  writeReportWithFinalErrors,
+  writeReportWithRetriedErrors,
+  writeReportWithResults,
 } from './helpers/mcp.js';
 import type { TextContent } from './helpers/mcp.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -275,14 +280,16 @@ describe('run_tests — full detail summarization', () => {
     expect(byTitle['login succeeds'].results[0]).toMatchObject({
       project: 'Chromium',
       status: 'passed',
-      error: null,
+      errors: [],
     });
     expect(byTitle['login fails with wrong password'].ok).toBe(false);
     expect(byTitle['login fails with wrong password'].results[0]).toMatchObject({
       project: 'Chromium',
       status: 'failed',
     });
-    expect(byTitle['login fails with wrong password'].results[0].error).toContain('Login failed');
+    expect(byTitle['login fails with wrong password'].results[0].errors).toEqual([
+      "Expected: 'Welcome'\nReceived: 'Login failed'",
+    ]);
   });
 });
 
@@ -486,7 +493,7 @@ describe('run_tests — edge cases in spawn result', () => {
       project: 'Chromium',
       status: 'unknown',
       duration: 0,
-      error: null,
+      errors: [],
     });
   });
 
@@ -685,6 +692,12 @@ const outcomeReport = {
 };
 
 describe('run_tests — response detail', () => {
+  async function runFull() {
+    return parseRunTestsResult(
+      await client.callTool({ name: 'run_tests', arguments: { detail: 'full' } })
+    );
+  }
+
   beforeEach(() => {
     spawnSyncMock.mockClear();
     writeCustomReport(outcomeReport);
@@ -767,9 +780,7 @@ describe('run_tests — response detail', () => {
     const live = parseRunTestsFailuresResult(
       await client.callTool({ name: 'run_tests', arguments: {} })
     );
-    const full = parseRunTestsResult(
-      await client.callTool({ name: 'run_tests', arguments: { detail: 'full' } })
-    );
+    const full = await runFull();
     const inSpec = [
       { title: spec.title, project: 'Firefox', status: 'timedOut' },
       { title: spec.title, project: 'also times out', status: 'timedOut' },
@@ -784,8 +795,11 @@ describe('run_tests — response detail', () => {
       expected
     );
     expect(full.tests.find(({ title }) => title === spec.title)?.ok).toBe(false);
-    for (const detail of ['brief', 'full']) {
-      const saved = parseFailedTestsResult(
+    for (const [detail, parse] of [
+      ['brief', parseFailedTestsResult],
+      ['full', parseFullFailedTestsResult],
+    ] as const) {
+      const saved = parse(
         await client.callTool({ name: 'get_failed_tests', arguments: { detail } })
       );
       expect(saved.failedCount).toBe(3);
@@ -832,9 +846,7 @@ describe('run_tests — response detail', () => {
       { title: 'suite has no file', file: 'tests/orphan.spec.ts', line: 7 },
     ]);
 
-    const full = parseRunTestsResult(
-      await client.callTool({ name: 'run_tests', arguments: { detail: 'full' } })
-    );
+    const full = await runFull();
     expect(full.tests.map((t) => t.file)).toEqual(['tests/generated.spec.ts', '']);
   });
 
@@ -848,12 +860,48 @@ describe('run_tests — response detail', () => {
       ).failures;
       expect(failures[0].error).toBe(expected);
 
-      const full = parseRunTestsResult(
-        await client.callTool({ name: 'run_tests', arguments: { detail: 'full' } })
-      );
-      expect(full.tests[0].results[0].error).toBe(expected);
+      const full = await runFull();
+      expect(full.tests[0].results[0].errors).toEqual(expected === null ? [] : [expected]);
     }
   );
+
+  it.each(MULTI_ERROR_CASES)(
+    'returns every final-attempt error for $name in full detail only',
+    async ({ error, errors }) => {
+      writeReportWithFinalErrors(error, errors);
+
+      const failures = parseRunTestsFailuresResult(
+        await client.callTool({ name: 'run_tests', arguments: {} })
+      ).failures;
+      expect(failures[0].error).toBe(error);
+
+      const full = await runFull();
+      expect(full.tests[0].results[0].errors).toEqual(errors);
+    }
+  );
+
+  it('falls back to the singular error once in full detail when errors is empty', async () => {
+    writeReportWithResults([
+      { status: 'failed', duration: 1, error: { value: "'boom'" }, errors: [] },
+    ]);
+    const full = await runFull();
+    expect(full.tests[0].results[0].errors).toEqual(["'boom'"]);
+  });
+
+  it('returns only final-attempt errors in full detail', async () => {
+    writeReportWithRetriedErrors();
+    const full = await runFull();
+    expect(full.tests[0].results).toEqual([
+      { project: 'Chromium', status: 'timedOut', duration: 1, errors: ['final A', 'final B'] },
+    ]);
+  });
+
+  it('returns long multiline errors without truncation in full detail', async () => {
+    const longMessage = `\x1b[31m${'x'.repeat(50_000)}\x1b[39m\n${'y'.repeat(50_000)}`;
+    writeReportWithFinalErrors(longMessage, [longMessage, `${longMessage}\nsecond`]);
+    const full = await runFull();
+    expect(full.tests[0].results[0].errors).toEqual([longMessage, `${longMessage}\nsecond`]);
+  });
 
   it('returns the same failures response when detail "failures" is explicit', async () => {
     const implicit = await client.callTool({ name: 'run_tests', arguments: {} });
@@ -908,7 +956,7 @@ describe('run_tests — response detail', () => {
     expect(data.failures.every((f) => f.error === longMessage)).toBe(true);
   });
 
-  it('preserves the previous full response byte-for-byte with detail "full" and pretty true', async () => {
+  it('returns the 3.x full response with errors in place of error for detail "full" and pretty true', async () => {
     writeDefaultReport();
     const result = await client.callTool({
       name: 'run_tests',
@@ -922,7 +970,7 @@ describe('run_tests — response detail', () => {
           title: 'login succeeds',
           file: 'tests/auth.spec.ts',
           ok: true,
-          results: [{ project: 'Chromium', status: 'passed', duration: 800, error: null }],
+          results: [{ project: 'Chromium', status: 'passed', duration: 800, errors: [] }],
         },
         {
           title: 'login fails with wrong password',
@@ -933,7 +981,7 @@ describe('run_tests — response detail', () => {
               project: 'Chromium',
               status: 'failed',
               duration: 3200,
-              error: "Expected: 'Welcome'\nReceived: 'Login failed'",
+              errors: ["Expected: 'Welcome'\nReceived: 'Login failed'"],
             },
           ],
         },
@@ -943,9 +991,7 @@ describe('run_tests — response detail', () => {
   });
 
   it('includes every test and project in full detail', async () => {
-    const data = parseRunTestsResult(
-      await client.callTool({ name: 'run_tests', arguments: { detail: 'full' } })
-    );
+    const data = await runFull();
     expect(data.stats).toEqual(outcomeStats);
     expect(data.tests.map((t) => t.title)).toEqual([
       'passes',

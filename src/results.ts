@@ -25,6 +25,8 @@ const ResultSchema = z.object({
       value: z.string().optional(),
     })
     .optional(),
+  // Every error for the attempt, in order; `error` holds only the first.
+  errors: z.array(z.object({ message: z.string().optional() })).optional(),
   attachments: z.array(AttachmentSchema).default([]),
 });
 
@@ -201,6 +203,19 @@ export function resultErrorText(result: PwResult | undefined): string | null {
   return result?.error?.message ?? result?.error?.value ?? null;
 }
 
+/**
+ * Every error message for an attempt, in Playwright's order and formatting.
+ * When no `errors` entry has a message, falls back to the singular error.
+ */
+export function resultErrorTexts(result: PwResult | undefined): string[] {
+  const messages = (result?.errors ?? []).flatMap(({ message }) =>
+    message === undefined ? [] : [message]
+  );
+  if (messages.length > 0) return messages;
+  const error = resultErrorText(result);
+  return error === null ? [] : [error];
+}
+
 export function summarizeReport(report: PwReport, exitCode: number) {
   const specs = collectSpecs(report.suites);
   const summary = specs.map(({ spec: s, file }) => ({
@@ -215,7 +230,7 @@ export function summarizeReport(report: PwReport, exitCode: number) {
         project: t.projectName,
         status: last?.status ?? 'unknown',
         duration: last?.duration ?? 0,
-        error: resultErrorText(last),
+        errors: resultErrorTexts(last),
       };
     }),
   }));

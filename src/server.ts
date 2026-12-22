@@ -16,6 +16,7 @@ import {
   type ListedTest,
   readLastReportResult,
   resultErrorText,
+  resultErrorTexts,
   RUN_TESTS_DETAIL_LEVELS,
   summarizeRunReport,
   type PwReport,
@@ -350,7 +351,7 @@ export function createServer(options: CreateServerOptions = {}) {
           .enum(RUN_TESTS_INPUT_DETAIL_LEVELS)
           .optional()
           .describe(
-            'Response detail. Foreground: "summary" returns exitCode and stats only; "failures" (default) adds every unexpected test with its final error, plus flaky tests; "full" returns every test result for every project. Background (wait false): "progress" (default) returns runId, state, elapsedMs, progress, exitCode, error, stats, and signal when set; "full" adds tracking, pid, timestamps, timeoutMs, command, envKeys, and results.json metadata. "progress" is rejected for foreground runs; "summary" and "failures" are ignored for background runs.'
+            'Response detail. Foreground: "summary" returns exitCode and stats only; "failures" (default) adds every unexpected test with its final error, plus flaky tests; "full" returns every test result for every project, including every final-attempt error in an errors array. Background (wait false): "progress" (default) returns runId, state, elapsedMs, progress, exitCode, error, stats, and signal when set; "full" adds tracking, pid, timestamps, timeoutMs, command, envKeys, and results.json metadata. "progress" is rejected for foreground runs; "summary" and "failures" are ignored for background runs.'
           ),
         pretty: prettyField,
       }),
@@ -493,7 +494,7 @@ export function createServer(options: CreateServerOptions = {}) {
           .enum(['brief', 'full'])
           .default('brief')
           .describe(
-            '"brief" (default) returns plain-text errors and attachment names. "full" preserves error formatting and includes available attachment paths.'
+            '"brief" (default) returns the first error as plain text and attachment names. "full" returns every final-attempt error in an errors array with original formatting, plus available attachment paths.'
           ),
         pretty: prettyField,
       }),
@@ -513,8 +514,10 @@ export function createServer(options: CreateServerOptions = {}) {
               return {
                 project: test.projectName,
                 status: last?.status ?? 'unknown',
-                error:
-                  detail === 'brief' && error !== null ? stripVTControlCharacters(error) : error,
+                // Full detail lists every error; brief keeps only the first, as plain text.
+                ...(detail === 'full'
+                  ? { errors: resultErrorTexts(last) }
+                  : { error: error === null ? null : stripVTControlCharacters(error) }),
                 attachments: (last?.attachments ?? []).map(({ name, path }) =>
                   detail === 'full' ? { name, path } : { name }
                 ),
