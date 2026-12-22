@@ -485,7 +485,7 @@ export function createServer(options: CreateServerOptions = {}) {
     'get_failed_tests',
     {
       description:
-        'Return failed tests from the last run with error messages and attachment names.',
+        'Return tests with an unexpected outcome in the last run, including unexpected passes of test.fail() tests, grouped by spec with the affected projects, error messages, and attachment names. Expected failures, skipped tests, and tests that pass on retry are omitted.',
       inputSchema: z.object({
         workingDirectory: workingDirectoryField,
         detail: z

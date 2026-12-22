@@ -316,7 +316,7 @@ Reads failed tests from the existing `results.json` without re-running tests.
 | `detail`           | enum (optional)    | `brief` (default) strips ANSI codes and omits attachment paths. `full` keeps original errors and available paths.           |
 | `pretty`           | boolean (optional) | Pretty-print the response with two-space indentation. Defaults to `false`. See [Response formatting](#response-formatting). |
 
-Returns specs with unexpected outcomes. `failedCount` counts specs, not projects or retry attempts. Each spec lists only projects whose final Playwright outcome is unexpected, including unexpected passes; expected failures, skipped tests, and flaky retries are excluded. The status is the final attempt status, or `unknown` when there are no attempts. As with `run_tests`, `error` falls back to the thrown value when a test throws something that is not an `Error`, and is `null` when there is neither.
+Returns specs with unexpected outcomes. `failedCount` counts specs, not projects or retry attempts. Each spec lists only projects whose Playwright outcome is `unexpected`, including unexpected passes; expected failures, skipped tests, and flaky retries are excluded. The status is the final attempt status, or `unknown` when there are no attempts. As with `run_tests`, `error` falls back to the thrown value when a test throws something that is not an `Error`, and is `null` when there is neither.
 
 ### `get_test_attachment`
 

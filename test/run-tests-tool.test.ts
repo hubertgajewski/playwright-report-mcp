@@ -770,12 +770,19 @@ describe('run_tests — response detail', () => {
     const full = parseRunTestsResult(
       await client.callTool({ name: 'run_tests', arguments: { detail: 'full' } })
     );
-    const expected = live.failures.map(({ title, project, status }) => ({
-      title,
-      project,
-      status,
-    }));
-    expect(expected).toHaveLength(4);
+    const inSpec = [
+      { title: spec.title, project: 'Firefox', status: 'timedOut' },
+      { title: spec.title, project: 'also times out', status: 'timedOut' },
+    ];
+    if (reverse) inSpec.reverse();
+    const expected = [
+      { title: 'fails', project: 'Chromium', status: 'failed' },
+      { title: 'passes unexpectedly', project: 'Chromium', status: 'passed' },
+      ...inSpec,
+    ];
+    expect(live.failures.map(({ title, project, status }) => ({ title, project, status }))).toEqual(
+      expected
+    );
     expect(full.tests.find(({ title }) => title === spec.title)?.ok).toBe(false);
     for (const detail of ['brief', 'full']) {
       const saved = parseFailedTestsResult(
