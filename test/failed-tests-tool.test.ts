@@ -167,7 +167,7 @@ describe.each(['brief', 'full'])('get_failed_tests — %s detail', (detail) => {
     expect(data.tests[0].failures[0].error).toBeNull();
   });
 
-  it('returns the failing spec with empty failures when its tests have no result attempts', async () => {
+  it('reports an unexpected project with unknown attempt status when there are no attempts', async () => {
     writeCustomReport({
       suites: [
         {
@@ -188,6 +188,8 @@ describe.each(['brief', 'full'])('get_failed_tests — %s detail', (detail) => {
     });
     const data = await getFailures();
     expect(data.failedCount).toBe(1);
-    expect(data.tests[0].failures).toEqual([]);
+    expect(data.tests[0].failures).toEqual([
+      { project: 'Chromium', status: 'unknown', error: null, attachments: [] },
+    ]);
   });
 });

@@ -206,7 +206,8 @@ export function summarizeReport(report: PwReport, exitCode: number) {
   const summary = specs.map(({ spec: s, file }) => ({
     title: s.title,
     file,
-    ok: s.ok,
+    // Playwright may keep the first project's ok flag when it merges matching specs.
+    ok: !s.tests.some((test) => test.status === 'unexpected'),
     // results.at(-1) = final retry attempt - authoritative outcome when Playwright retries are configured
     results: s.tests.map((t) => {
       const last = t.results.at(-1);
