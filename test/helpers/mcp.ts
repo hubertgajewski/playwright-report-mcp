@@ -198,8 +198,32 @@ export const FINAL_ERROR_CASES = [
   { name: 'neither message nor value', error: {}, expected: null },
 ] as const;
 
-/** Writes a report with one unexpected failing test whose final attempt carries `error`. */
-export function writeReportWithFinalError(error: Record<string, string>) {
+/**
+ * Final attempts that record several errors. Playwright's JSON reporter keeps
+ * the first as `error` and lists all of them, with code frames, in `errors`.
+ */
+export const MULTI_ERROR_CASES = [
+  {
+    name: 'a timeout followed by a locator error',
+    error: 'Test timeout of 30000ms exceeded.',
+    errors: [
+      'Test timeout of 30000ms exceeded.',
+      "Error: locator.click: Test timeout of 30000ms exceeded.\nCall log:\n\x1b[2m  - waiting for getByRole('button', { name: 'Reset editor settings' })\x1b[22m\n\n  4 | test('resets', async ({ page }) => {\n> 5 |   await page.getByRole('button', { name: 'Reset editor settings' }).click();\n    |                                                                     ^\n    at tests/editor.spec.ts:5:69",
+    ],
+  },
+  {
+    name: 'two failing soft assertions',
+    error:
+      'Error: first check\n\n\x1b[2mexpect(\x1b[22m\x1b[31mreceived\x1b[39m\x1b[2m).\x1b[22mtoBe\x1b[2m(\x1b[22m\x1b[32mexpected\x1b[39m\x1b[2m)\x1b[22m\n\nExpected: \x1b[32m2\x1b[39m\nReceived: \x1b[31m1\x1b[39m',
+    errors: [
+      "Error: first check\n\n\x1b[2mexpect(\x1b[22m\x1b[31mreceived\x1b[39m\x1b[2m).\x1b[22mtoBe\x1b[2m(\x1b[22m\x1b[32mexpected\x1b[39m\x1b[2m)\x1b[22m\n\nExpected: \x1b[32m2\x1b[39m\nReceived: \x1b[31m1\x1b[39m\n\n> 3 |   expect.soft(1, 'first check').toBe(2);\n    |                                 ^\n    at tests/soft.spec.js:3:33",
+      "Error: second check\n\n\x1b[2mexpect(\x1b[22m\x1b[31mreceived\x1b[39m\x1b[2m).\x1b[22mtoBe\x1b[2m(\x1b[22m\x1b[32mexpected\x1b[39m\x1b[2m)\x1b[22m\n\nExpected: \x1b[32m3\x1b[39m\nReceived: \x1b[31m2\x1b[39m\n\n> 4 |   expect.soft(2, 'second check').toBe(3);\n    |                                  ^\n    at tests/soft.spec.js:4:34",
+    ],
+  },
+] as const;
+
+/** Writes a report with one unexpected test whose attempts, oldest first, are `results`. */
+export function writeReportWithResults(results: Array<Record<string, unknown>>) {
   writeCustomReport({
     suites: [
       {
@@ -215,15 +239,53 @@ export function writeReportWithFinalError(error: Record<string, string>) {
               {
                 projectName: 'Chromium',
                 status: 'unexpected',
-                results: [{ status: 'failed', duration: 1, error, attachments: [] }],
+                results: results.map((result) => ({ attachments: [], ...result })),
               },
             ],
           },
         ],
       },
     ],
-    stats: { expected: 0, unexpected: 1, skipped: 0, duration: 1 },
+    stats: { expected: 0, unexpected: 1, skipped: 0, duration: results.length },
   });
+}
+
+/** Writes a report with one unexpected failing test whose final attempt carries `error`. */
+export function writeReportWithFinalError(error: Record<string, string>) {
+  writeReportWithResults([{ status: 'failed', duration: 1, error }]);
+}
+
+/** Writes a report with one unexpected failing test whose final attempt records `errors`. */
+export function writeReportWithFinalErrors(error: string, errors: readonly string[]) {
+  writeReportWithResults([
+    {
+      status: 'failed',
+      duration: 1,
+      error: { message: error },
+      errors: errors.map((message) => ({ message })),
+    },
+  ]);
+}
+
+/**
+ * Writes a report whose earlier attempt recorded `first attempt A` and `B`, and
+ * whose final `timedOut` attempt recorded `final A` and `final B`.
+ */
+export function writeReportWithRetriedErrors() {
+  writeReportWithResults([
+    {
+      status: 'failed',
+      duration: 1,
+      error: { message: 'first attempt A' },
+      errors: [{ message: 'first attempt A' }, { message: 'first attempt B' }],
+    },
+    {
+      status: 'timedOut',
+      duration: 1,
+      error: { message: 'final A' },
+      errors: [{ message: 'final A' }, { message: 'final B' }],
+    },
+  ]);
 }
 
 export function markReportUpdatedAfter(startedAt: string) {
@@ -355,12 +417,14 @@ const RunTestsResultSchema = z.object({
       file: z.string(),
       ok: z.boolean(),
       results: z.array(
-        z.object({
-          project: z.string(),
-          status: z.string(),
-          duration: z.number(),
-          error: z.string().nullable(),
-        })
+        z
+          .object({
+            project: z.string(),
+            status: z.string(),
+            duration: z.number(),
+            errors: z.array(z.string()),
+          })
+          .strict()
       ),
     })
   ),
@@ -387,28 +451,31 @@ const RunTestsFailuresResultSchema = RunTestsSummaryResultSchema.extend({
   flaky: z.array(RunTestsTestRefSchema.extend({ retries: z.number() }).strict()).optional(),
 });
 
-const FailedTestsResultSchema = z.object({
-  failedCount: z.number(),
-  tests: z.array(
+const FailedTestBaseSchema = z.object({
+  project: z.string(),
+  status: z.string(),
+  attachments: z.array(
     z.object({
-      title: z.string(),
-      file: z.string(),
-      failures: z.array(
-        z.object({
-          project: z.string(),
-          status: z.string(),
-          error: z.string().nullable(),
-          attachments: z.array(
-            z.object({
-              name: z.string(),
-              path: z.string().optional(),
-            })
-          ),
-        })
-      ),
+      name: z.string(),
+      path: z.string().optional(),
     })
   ),
 });
+
+function failedTestsResultSchema<T extends z.ZodType>(failure: T) {
+  return z.object({
+    failedCount: z.number(),
+    tests: z.array(z.object({ title: z.string(), file: z.string(), failures: z.array(failure) })),
+  });
+}
+
+const FailedTestsResultSchema = failedTestsResultSchema(
+  FailedTestBaseSchema.extend({ error: z.string().nullable() }).strict()
+);
+
+const FullFailedTestsResultSchema = failedTestsResultSchema(
+  FailedTestBaseSchema.extend({ errors: z.array(z.string()) }).strict()
+);
 
 const AttachmentResultSchema = z.object({
   testTitle: z.string(),
@@ -437,6 +504,7 @@ export type RunTestsResult = z.infer<typeof RunTestsResultSchema>;
 export type RunTestsSummaryResult = z.infer<typeof RunTestsSummaryResultSchema>;
 export type RunTestsFailuresResult = z.infer<typeof RunTestsFailuresResultSchema>;
 export type FailedTestsResult = z.infer<typeof FailedTestsResultSchema>;
+export type FullFailedTestsResult = z.infer<typeof FullFailedTestsResultSchema>;
 export type AttachmentResult = z.infer<typeof AttachmentResultSchema>;
 export type ListTestsResult = z.infer<typeof ListTestsResultSchema>;
 
@@ -476,6 +544,10 @@ export function parseRunTestsFailuresResult(result: Awaited<ReturnType<Client['c
 
 export function parseFailedTestsResult(result: Awaited<ReturnType<Client['callTool']>>) {
   return parseToolResult(result, FailedTestsResultSchema);
+}
+
+export function parseFullFailedTestsResult(result: Awaited<ReturnType<Client['callTool']>>) {
+  return parseToolResult(result, FullFailedTestsResultSchema);
 }
 
 export function parseAttachmentResult(result: Awaited<ReturnType<Client['callTool']>>) {

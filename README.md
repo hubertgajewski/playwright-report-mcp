@@ -205,13 +205,13 @@ Returns: exit code, run stats, and the individual results selected by `detail`, 
 
 #### Response detail
 
-`failures` selects tests by Playwright's own test outcome (`expected`, `unexpected`, `flaky`, `skipped`), so an expected failure (`test.fail()`) is not reported as a failure, an unexpected pass is, and a test that passes on retry is listed as flaky. Each entry's `file` and `line` are the test's own declaration. `full` lists the final attempt for every test and project. In both, `error` is the thrown `Error`'s message or, when a test throws something that is not an `Error` (e.g. `throw 'boom'`), Playwright's string rendering of that value; it is `null` when the attempt has neither. `stats` contains Playwright's `expected`, `unexpected`, `flaky` (when reported), `skipped`, and `duration` counts; other report statistics fields are not included.
+`failures` selects tests by Playwright's own test outcome (`expected`, `unexpected`, `flaky`, `skipped`), so an expected failure (`test.fail()`) is not reported as a failure, an unexpected pass is, and a test that passes on retry is listed as flaky. Each entry's `file` and `line` are the test's own declaration. `full` lists the final attempt for every test and project. In `failures`, `error` is the final attempt's first error: the thrown `Error`'s message or, when a test throws something that is not an `Error` (e.g. `throw 'boom'`), Playwright's string rendering of that value; it is `null` when the attempt has neither. In `full`, `errors` lists every error of the final attempt instead (see [Full-detail errors](#full-detail-errors)). `stats` contains Playwright's `expected`, `unexpected`, `flaky` (when reported), `skipped`, and `duration` counts; other report statistics fields are not included.
 
 | `detail`             | Response                                                                                                                                                                                                                                                                                                                                                                        |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `summary`            | `exitCode` and `stats` only.                                                                                                                                                                                                                                                                                                                                                    |
 | `failures` (default) | `exitCode`, `stats`, and `failures`: one entry per unexpected test and project with `title`, `file`, `line`, `project`, the final attempt `status`, and its full `error` message (`null` when there is none, e.g. an unexpected pass). `failures` is `[]` when nothing was unexpected. Adds `flaky` (with `retries`) only when a test recovered on retry. Nothing is truncated. |
-| `full`               | The previous default structure: `exitCode`, `stats`, and `tests` with every spec and its per-project `status`, `duration`, and `error`.                                                                                                                                                                                                                                         |
+| `full`               | `exitCode`, `stats`, and `tests` with every spec and its per-project `status`, `duration`, and `errors` (every error of the final attempt).                                                                                                                                                                                                                                     |
 
 ```json
 {
@@ -241,7 +241,40 @@ Returns: exit code, run stats, and the individual results selected by `detail`, 
 
 The example is pretty-printed for readability. The default response contains the same data as single-line JSON. For attachment paths, call `get_failed_tests` with `"detail": "full"`.
 
-> **Breaking change (3.x → next):** Foreground `run_tests` now returns `failures` instead of a `tests` array by default. Background `run_tests` (`wait: false`) and `get_run_status` return only progress fields (see [Status detail](#status-detail)). `get_failed_tests` omits attachment paths and strips ANSI formatting. All tools return compact JSON. For 3.x output, pass `{ "detail": "full", "pretty": true }` to `run_tests` (foreground or background), `get_failed_tests`, or `get_run_status`, and `{ "pretty": true }` to the others.
+> **Breaking change (3.x → next):** Foreground `run_tests` now returns `failures` instead of a `tests` array by default. Background `run_tests` (`wait: false`) and `get_run_status` return only progress fields (see [Status detail](#status-detail)). `get_failed_tests` omits attachment paths and strips ANSI formatting. All tools return compact JSON. For the closest 3.x output, pass `{ "detail": "full", "pretty": true }` to `run_tests` (foreground or background), `get_failed_tests`, or `get_run_status`, and `{ "pretty": true }` to the others. Full-detail `run_tests` results and `get_failed_tests` failures differ from 3.x: they replace `error` with `errors` (see [Full-detail errors](#full-detail-errors)).
+
+#### Full-detail errors
+
+Playwright can record several errors for one attempt, such as a test timeout followed by the locator action it interrupted, or one entry per failed `expect.soft` assertion. Full-detail `run_tests` results and `get_failed_tests` failures return all of them in an `errors` array, in Playwright's order and with its original formatting, untruncated. Each entry is the message from the report's `errors` list, which can include Playwright's code frame and stack. Messages from that list take precedence. Only when it is missing or has no messages does the array hold the singular error message or thrown value instead. An attempt without errors returns `[]`. Errors from earlier retry attempts are not included.
+
+The default `failures` detail of `run_tests` and the `brief` detail of `get_failed_tests` are unchanged and still return one `error`.
+
+Before (3.x), a `run_tests` result with `"detail": "full"`:
+
+```json
+{
+  "project": "chromium",
+  "status": "timedOut",
+  "duration": 30012,
+  "error": "Test timeout of 30000ms exceeded."
+}
+```
+
+After:
+
+```json
+{
+  "project": "chromium",
+  "status": "timedOut",
+  "duration": 30012,
+  "errors": [
+    "Test timeout of 30000ms exceeded.",
+    "Error: locator.click: Test timeout of 30000ms exceeded.\nCall log:\n  - waiting for getByRole('button', { name: 'Reset editor settings' })\n..."
+  ]
+}
+```
+
+`get_failed_tests` failures with `"detail": "full"` change the same way. To migrate, read `errors` where you read `error`. An empty array means no error was recorded, but `errors` can be non-empty where 3.x returned `"error": null`, because messages in the report's `errors` list are used even when the singular error has none. Entries use the reporter's formatting, which can add a code frame and stack, so do not compare `errors[0]` with the 3.x `error` text. To keep a single error, use the default detail instead.
 
 #### Background launch
 
@@ -310,13 +343,13 @@ If your environment already sets `PW_TEST_REPORTER` or Playwright lacks that hoo
 
 Reads failed tests from the existing `results.json` without re-running tests.
 
-| Input              | Type               | Description                                                                                                                 |
-| ------------------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| `workingDirectory` | string (optional)  | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`.                                                   |
-| `detail`           | enum (optional)    | `brief` (default) strips ANSI codes and omits attachment paths. `full` keeps original errors and available paths.           |
-| `pretty`           | boolean (optional) | Pretty-print the response with two-space indentation. Defaults to `false`. See [Response formatting](#response-formatting). |
+| Input              | Type               | Description                                                                                                                                                   |
+| ------------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workingDirectory` | string (optional)  | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`.                                                                                     |
+| `detail`           | enum (optional)    | `brief` (default) returns the first error without ANSI codes and omits attachment paths. `full` returns every error in `errors` and includes available paths. |
+| `pretty`           | boolean (optional) | Pretty-print the response with two-space indentation. Defaults to `false`. See [Response formatting](#response-formatting).                                   |
 
-Returns specs with unexpected outcomes. `failedCount` counts specs, not projects or retry attempts. Each spec lists only projects whose Playwright outcome is `unexpected`, including unexpected passes; expected failures, skipped tests, and flaky retries are excluded. The status is the final attempt status, or `unknown` when there are no attempts. As with `run_tests`, `error` falls back to the thrown value when a test throws something that is not an `Error`, and is `null` when there is neither.
+Returns specs with unexpected outcomes. `failedCount` counts specs, not projects or retry attempts. Each spec lists only projects whose Playwright outcome is `unexpected`, including unexpected passes; expected failures, skipped tests, and flaky retries are excluded. The status is the final attempt status, or `unknown` when there are no attempts. As with `run_tests`, the brief `error` falls back to the thrown value when a test throws something that is not an `Error`, and is `null` when there is neither. Full detail returns `errors` instead (see [Full-detail errors](#full-detail-errors)).
 
 ### `get_test_attachment`
 

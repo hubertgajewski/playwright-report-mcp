@@ -20,7 +20,7 @@ import { homedir } from 'os';
 import { join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import pkg from '../package.json' with { type: 'json' };
-import type { FailedTestsResult } from './helpers/mcp.js';
+import type { FailedTestsResult, FullFailedTestsResult } from './helpers/mcp.js';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const PW_PROJECT = resolve(__dirname, 'fixtures/pw-project');
@@ -301,7 +301,7 @@ describe.skipIf(SKIP)('MCP server e2e — fixture Playwright project', () => {
     });
 
     async function getFailingAttachment(args: { detail?: 'full'; pretty?: boolean }) {
-      const data: FailedTestsResult = parseResult(
+      const data: FailedTestsResult | FullFailedTestsResult = parseResult(
         await client.callTool({ name: 'get_failed_tests', arguments: args })
       );
       expect(data.failedCount).toBeGreaterThan(0);
