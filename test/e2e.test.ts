@@ -15,7 +15,7 @@ import {
 } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { spawnSync } from 'child_process';
-import { existsSync, readdirSync, readFileSync } from 'fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'fs';
 import { setTimeout as delay } from 'timers/promises';
 import { homedir } from 'os';
 import { join, resolve } from 'path';
@@ -226,11 +226,16 @@ describe.skipIf(!existsSync(DIST_INDEX) || !fixtureInstalled())('list_tests CLI 
   const cwd = join(PW_PROJECT, 'discovery');
   const discovery = new Client({ name: 'discovery-client', version: '1.0.0' });
 
-  beforeAll(() => discovery.connect(serverTransport(cwd)));
+  // Every test body in this fixture writes the marker.
+  const executedMarker = join(cwd, 'executed.marker');
+
+  beforeAll(async () => {
+    rmSync(executedMarker, { force: true });
+    await discovery.connect(serverTransport(cwd));
+  });
   afterAll(async () => {
     await discovery.close();
-    // Every test body in this fixture writes the marker.
-    expect(existsSync(join(cwd, 'executed.marker'))).toBe(false);
+    expect(existsSync(executedMarker)).toBe(false);
   });
 
   const listTests = (args: Record<string, unknown>) =>

@@ -6,3 +6,4 @@ test/fixtures/test-results/
 test/fixtures/pw-project/node_modules/
 test/fixtures/pw-project/**/test-results/
 .mcpregistry_*
+test/fixtures/pw-project/discovery/executed.marker
