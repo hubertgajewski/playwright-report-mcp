@@ -12,8 +12,9 @@ import { resolveContainedRealPath, resolveWorkingDir } from './path-policy.js';
 import {
   buildListTestsCmd,
   collectSpecs,
+  listErrorTexts,
+  parseFullListJson,
   parseListJson,
-  type ListedTest,
   readLastReportResult,
   resultErrorText,
   resultErrorTexts,
@@ -673,10 +674,44 @@ export function createServer(options: CreateServerOptions = {}) {
     'list_tests',
     {
       description:
-        'List all tests with their spec file, enclosing describe suites, and tags without running them.',
+        'List tests without running them. By default returns each test once with its spec file, enclosing describe suites, and tags; set detail to "full" for the same inventory as "npx playwright test --list", with one entry per project plus line and column. project, spec, grep, and grepInvert filter like the Playwright CLI and can be combined.',
       inputSchema: z.object({
         workingDirectory: workingDirectoryField,
-        tag: z.string().optional().describe('Filter by tag, e.g. @smoke'),
+        tag: z
+          .string()
+          .optional()
+          .describe('Filter by tag, e.g. @smoke. Cannot be combined with grep.'),
+        project: z
+          .union([z.string(), z.array(z.string()).min(1)])
+          .optional()
+          .describe(
+            'Playwright project name, or an array of names. Case-insensitive; "*" is a wildcard, e.g. "Desktop *". Dependencies of the selected projects are listed too, as in the CLI.'
+          ),
+        spec: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            'Spec file filter, as in the CLI: a regular expression matched against the absolute file path, optionally followed by :line or :line:column, e.g. "checkout.spec.ts" or "checkout.spec.ts:12".'
+          ),
+        grep: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            'Only list tests matching this regular expression (CLI --grep). It is matched against the project name, file, describe titles, test title, and tags joined by spaces.'
+          ),
+        grepInvert: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Only list tests that do not match this regular expression (--grep-invert).'),
+        detail: z
+          .enum(['brief', 'full'])
+          .default('brief')
+          .describe(
+            '"brief" (default) lists each test once across projects with title, file, suites, and tags. "full" lists every project occurrence and adds project, line, column, logicalTestCount, and fileCount.'
+          ),
         timeout: z
           .number()
           .int()
@@ -687,12 +722,34 @@ export function createServer(options: CreateServerOptions = {}) {
         pretty: prettyField,
       }),
     },
-    async ({ workingDirectory, tag, timeout, env, pretty }) => {
+    async ({
+      workingDirectory,
+      tag,
+      project,
+      spec,
+      grep,
+      grepInvert,
+      detail,
+      timeout,
+      env,
+      pretty,
+    }) => {
+      // Playwright keeps only the last --grep, so one of the two would be ignored.
+      if (tag && grep) {
+        return err(
+          'Pass either tag or grep, not both. To match a tag and a title, use grep alone.'
+        );
+      }
       return withWorkingDir(config, workingDirectory, (wd) => {
         const childEnv = validateEnvOverrides(config.allowedEnv, env);
         if ('error' in childEnv) return err(childEnv.error);
 
-        const result = runPlaywright(buildListTestsCmd(tag), wd.dir, timeout, childEnv.env);
+        const result = runPlaywright(
+          buildListTestsCmd({ tag, project, spec, grep, grepInvert }),
+          wd.dir,
+          timeout,
+          childEnv.env
+        );
         const failure = spawnFailure(
           result,
           `Listing Playwright tests exceeded the ${timeout}ms timeout and was killed.`
@@ -700,16 +757,28 @@ export function createServer(options: CreateServerOptions = {}) {
         if (failure) return failure;
 
         const stdout = result.stdout ?? '';
-        let tests: ListedTest[];
+        // Requests that predate CLI-equivalent discovery return whatever was
+        // listed, even when Playwright fails, e.g. because no test has the tag.
+        const cliSemantics =
+          detail === 'full' ||
+          [project, spec, grep, grepInvert].some((filter) => filter !== undefined);
+        if (cliSemantics && result.status !== 0) {
+          const errors = listErrorTexts(stdout);
+          const reason = errors.length > 0 ? errors.join('\n') : (result.stderr ?? '');
+          return err(
+            `Playwright test discovery failed (exit code ${result.status}): ${stripVTControlCharacters(reason).trim()}`
+          );
+        }
+
         try {
-          tests = parseListJson(stdout);
+          if (detail === 'full') return ok(parseFullListJson(stdout), pretty);
+          const tests = parseListJson(stdout, cliSemantics);
+          return ok({ count: tests.length, tests }, pretty);
         } catch (e) {
           return err(
             `Failed to parse Playwright --list JSON output: ${errorMessage(e)}\nstderr: ${result.stderr ?? ''}`
           );
         }
-
-        return ok({ count: tests.length, tests }, pretty);
       });
     }
   );

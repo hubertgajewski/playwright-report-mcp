@@ -370,17 +370,37 @@ When more than one project or spec file has a matching attachment, the tool retu
 
 ### `list_tests`
 
-Lists all tests with their spec file, enclosing `describe` suites, and tags without running them.
+Lists tests without running them. By default, each test appears once with its spec file, enclosing `describe` suites, and tags. With `"detail": "full"`, the tool returns the same inventory as `npx playwright test --list`.
 
-| Input              | Type               | Description                                                                                                                 |
-| ------------------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| `workingDirectory` | string (optional)  | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`.                                                   |
-| `tag`              | string (optional)  | Filter by tag, e.g. `@smoke`                                                                                                |
-| `timeout`          | integer (optional) | Positive timeout in milliseconds for test discovery. Defaults to `30000` (30 seconds).                                      |
-| `env`              | object (optional)  | Same allowlisted child-environment map as `run_tests`. See [Environment overrides](#environment-overrides).                 |
-| `pretty`           | boolean (optional) | Pretty-print the response with two-space indentation. Defaults to `false`. See [Response formatting](#response-formatting). |
+| Input              | Type                              | Description                                                                                                                 |
+| ------------------ | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `workingDirectory` | string (optional)                 | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`.                                                   |
+| `detail`           | enum (optional)                   | `brief` (default) or `full`. See [Response fields](#response-fields).                                                       |
+| `tag`              | string (optional)                 | Filter by tag, e.g. `@smoke`. Cannot be combined with `grep`.                                                               |
+| `project`          | string or string array (optional) | One or more Playwright project names. See [Discovery filters](#discovery-filters).                                          |
+| `spec`             | string (optional)                 | Spec file path or pattern, with an optional line and column. See [Discovery filters](#discovery-filters).                   |
+| `grep`             | string (optional)                 | Regular expression that tests must match. See [Discovery filters](#discovery-filters).                                      |
+| `grepInvert`       | string (optional)                 | Regular expression that tests must not match. See [Discovery filters](#discovery-filters).                                  |
+| `timeout`          | integer (optional)                | Positive timeout in milliseconds for test discovery. Defaults to `30000` (30 seconds).                                      |
+| `env`              | object (optional)                 | Same allowlisted child-environment map as `run_tests`. See [Environment overrides](#environment-overrides).                 |
+| `pretty`           | boolean (optional)                | Pretty-print the response with two-space indentation. Defaults to `false`. See [Response formatting](#response-formatting). |
 
-Returns `count` and a `tests` array. Each entry has `title`, `file`, `suites`, and `tags`. `suites` lists the titles of the enclosing `describe` blocks, outermost first, and is empty for top-level tests. Tests that share a title, such as tests declared in a loop over `describe` blocks, are distinguished by `suites`. A test configured for several Playwright projects is listed once.
+#### Discovery filters
+
+Playwright applies the filters itself, so they behave as they do in its [CLI](https://playwright.dev/docs/test-cli). A test must pass every filter you supply. The exception is tests in projects that the selected ones depend on: as in the CLI, they are listed whatever the other filters are.
+
+| Input        | CLI equivalent  | Matching                                                                                                                                                                                                                          |
+| ------------ | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `project`    | `--project`     | Case-insensitive project name. `*` is a wildcard. An array selects every project that matches any entry.                                                                                                                          |
+| `spec`       | file argument   | Case-insensitive regular expression matched against the absolute file path, e.g. `checkout.spec.ts`. Escape special characters such as `[` and `(` in file names. Add `:line` or `:line:column` to select tests at that location. |
+| `grep`       | `--grep`        | Case-insensitive regular expression matched against the project name, file, `describe` titles, test title, and tags, joined by spaces.                                                                                            |
+| `grepInvert` | `--grep-invert` | Same as `grep`, but matching tests are left out.                                                                                                                                                                                  |
+
+When `detail` is `full` or any of these four filters is set, the tool returns an error whenever Playwright exits with a failure. This includes unknown projects, invalid regular expressions, spec files that cannot be loaded, and filters that match no tests. The error contains Playwright's message. Without them, a request that finds no tests returns `"count": 0`.
+
+#### Response fields
+
+`brief` returns `count` and a `tests` array. Each entry has `title`, `file`, `suites`, and `tags`. `suites` lists the titles of the enclosing `describe` blocks, outermost first, and is empty for top-level tests. Tests that share a title, such as tests declared in a loop over `describe` blocks, are distinguished by `suites`. A test configured for several Playwright projects is listed and counted once. When a helper file declares a `describe` block, `file` names the helper, and tests that several spec files load from that block are listed as one. Use `full` to list them separately.
 
 ```json
 {
@@ -388,6 +408,52 @@ Returns `count` and a `tests` array. Each entry has `title`, `file`, `suites`, a
   "tests": [
     { "title": "opens donate page", "file": "donate.spec.ts", "suites": ["signed in"], "tags": [] },
     { "title": "opens donate page", "file": "donate.spec.ts", "suites": ["signed out"], "tags": [] }
+  ]
+}
+```
+
+`full` lists a test once for every project it is configured for:
+
+- `count`: entries in `tests`, equal to the CLI total.
+- `logicalTestCount`: distinct tests, ignoring projects. Entries that differ only in `project` are the same test.
+- `fileCount`: distinct `file` values, equal to the CLI file count.
+- `tests`: entries with `project`, `file`, `line`, `column`, `suites`, `title`, and `tags`. The location is where the test is declared. When a helper file declares the test, `specFile` names the spec file that loaded it. `project` is empty when the configuration defines no projects.
+
+For example, this request selects one test in two projects:
+
+```json
+{
+  "detail": "full",
+  "project": ["Desktop Chrome", "Desktop Firefox"],
+  "spec": "checkout.spec.ts",
+  "grep": "shows total"
+}
+```
+
+```json
+{
+  "count": 2,
+  "logicalTestCount": 1,
+  "fileCount": 1,
+  "tests": [
+    {
+      "project": "Desktop Chrome",
+      "file": "checkout.spec.ts",
+      "line": 12,
+      "column": 5,
+      "suites": ["Checkout"],
+      "title": "shows total",
+      "tags": []
+    },
+    {
+      "project": "Desktop Firefox",
+      "file": "checkout.spec.ts",
+      "line": 12,
+      "column": 5,
+      "suites": ["Checkout"],
+      "title": "shows total",
+      "tags": []
+    }
   ]
 }
 ```
