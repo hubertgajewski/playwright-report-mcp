@@ -356,7 +356,7 @@ describe('CSV responses carry the same data as JSON', () => {
       });
       expect(csv.isError).toBe(true);
       expect((csv.content as TextContent[])[0].text).toBe(
-        'ERROR: The CSV response is too large (1001 rows × 1006 columns). Pass format "json" instead.'
+        'ERROR: The CSV response is too large (more than 1000000 cells). Pass format "json" instead.'
       );
 
       const json = JSON.parse(await call('get_failed_tests', { detail: 'full', format: 'json' }));

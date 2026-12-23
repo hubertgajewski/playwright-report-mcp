@@ -89,6 +89,16 @@ describe('toCsv', () => {
     expect(toCsv(columns, Array(1000).fill({})).split('\n')).toHaveLength(1001);
     expect(() => toCsv(columns, Array(1001).fill({}))).toThrow(CsvTooLargeError);
   });
+
+  it('does not count columns without values towards the cell limit', () => {
+    const columns = Array.from({ length: 2000 }, (_, i) => ({
+      name: `c${i}`,
+      value: () => (i % 2 === 0 ? 1 : null),
+    }));
+    const [header, ...records] = toCsv(columns, Array(1000).fill({})).split('\n');
+    expect(header.split(',')).toHaveLength(1000);
+    expect(records).toHaveLength(1000);
+  });
 });
 
 describe('indexedColumns', () => {

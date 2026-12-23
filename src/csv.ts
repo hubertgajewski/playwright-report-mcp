@@ -40,9 +40,9 @@ function formatCell(value: Cell, multiline = false): string {
 const MAX_CELLS = 1_000_000;
 
 export class CsvTooLargeError extends Error {
-  constructor(rows: number, columns: number) {
+  constructor() {
     super(
-      `The CSV response is too large (${rows} rows × ${columns} columns). Pass format "json" instead.`
+      `The CSV response is too large (more than ${MAX_CELLS} cells). Pass format "json" instead.`
     );
   }
 }
@@ -52,10 +52,13 @@ export class CsvTooLargeError extends Error {
  * `multiline` column. Columns without a value in any row are left out.
  */
 export function toCsv<Row>(columns: Array<Column<Row>>, rows: readonly Row[]): string {
-  if (rows.length * columns.length > MAX_CELLS) {
-    throw new CsvTooLargeError(rows.length, columns.length);
+  const used: Array<Column<Row>> = [];
+  for (const column of columns) {
+    if (rows.every((row) => (column.value(row) ?? null) === null)) continue;
+    used.push(column);
+    // Checked for each column, so an oversized response stops before scanning them all.
+    if (rows.length * used.length > MAX_CELLS) throw new CsvTooLargeError();
   }
-  const used = columns.filter(({ value }) => rows.some((row) => (value(row) ?? null) !== null));
   return [
     used.map(({ name }) => name).join(','),
     ...rows.map((row, index) =>
