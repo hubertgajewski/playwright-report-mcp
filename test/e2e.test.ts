@@ -14,6 +14,7 @@ import {
   UnsupportedProtocolVersionError,
 } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { spawnSync } from 'child_process';
 import { existsSync, readdirSync, readFileSync } from 'fs';
 import { setTimeout as delay } from 'timers/promises';
 import { homedir } from 'os';
@@ -219,6 +220,139 @@ describe.skipIf(!existsSync(DIST_INDEX) || !fixtureInstalled())('background prog
       }
     }
   );
+});
+
+describe.skipIf(!existsSync(DIST_INDEX) || !fixtureInstalled())('list_tests CLI parity', () => {
+  const cwd = join(PW_PROJECT, 'discovery');
+  const discovery = new Client({ name: 'discovery-client', version: '1.0.0' });
+
+  beforeAll(() => discovery.connect(serverTransport(cwd)));
+  afterAll(async () => {
+    await discovery.close();
+    // Every test body in this fixture writes the marker.
+    expect(existsSync(join(cwd, 'executed.marker'))).toBe(false);
+  });
+
+  const listTests = (args: Record<string, unknown>) =>
+    discovery.callTool({ name: 'list_tests', arguments: args });
+
+  function cliList(args: string[]) {
+    const { status, stdout, stderr } = spawnSync(
+      'npx',
+      ['playwright', 'test', '--list', '--reporter=list', ...args],
+      { cwd, encoding: 'utf8' }
+    );
+    return { status, stderr, lines: stdout.trim().split('\n').slice(1) };
+  }
+
+  interface Entry {
+    project: string;
+    file: string;
+    line: number;
+    column: number;
+    suites: string[];
+    title: string;
+  }
+
+  /** Renders a full-detail response the way the CLI prints its inventory. */
+  function asCliLines(data: { count: number; fileCount: number; tests: Entry[] }) {
+    const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+    return [
+      ...data.tests.map(
+        (t) =>
+          `  [${t.project}] › ${[`${t.file}:${t.line}:${t.column}`, ...t.suites, t.title].join(' › ')}`
+      ),
+      `Total: ${plural(data.count, 'test')} in ${plural(data.fileCount, 'file')}`,
+    ];
+  }
+
+  it.each<[Record<string, unknown>, string[], number]>([
+    [{}, [], 25],
+    [{ project: 'mobile' }, ['--project=mobile'], 6],
+    [
+      { project: ['Desktop Firefox', 'MOBILE'] },
+      ['--project=Desktop Firefox', '--project=MOBILE'],
+      15,
+    ],
+    [{ project: 'Desktop *' }, ['--project=Desktop *'], 19],
+    [{ spec: 'tests/nested/profile.spec.ts' }, ['tests/nested/profile.spec.ts'], 7],
+    [{ spec: '(profile|absent)\\.spec' }, ['(profile|absent)\\.spec'], 7],
+    [{ spec: 'checkout.spec.ts:6' }, ['checkout.spec.ts:6'], 3],
+    [{ tag: '@smoke' }, ['--grep=@smoke'], 5],
+    [{ grep: 'Checkout shows (total|tax)' }, ['--grep=Checkout shows (total|tax)'], 3],
+    [{ grepInvert: 'shared|@smoke' }, ['--grep-invert=shared|@smoke'], 10],
+    [
+      { project: 'desktop*', spec: 'checkout', grep: 'signed', grepInvert: 'signed out' },
+      ['--project=desktop*', '--grep=signed', '--grep-invert=signed out', 'checkout'],
+      2,
+    ],
+  ])('matches the CLI inventory for %j', async (args, cliArgs, count) => {
+    const cli = cliList(cliArgs);
+    expect(cli.status).toBe(0);
+    const data = parseResult(await listTests({ ...args, detail: 'full' }));
+    expect(data.count).toBe(count);
+    expect(asCliLines(data).sort()).toEqual(cli.lines.sort());
+  });
+
+  it('reports identity, tags and counts for each project occurrence', async () => {
+    const data = parseResult(await listTests({ detail: 'full', grep: 'shows total' }));
+    expect(data).toMatchObject({ count: 3, logicalTestCount: 1, fileCount: 1 });
+    expect(data.tests[0]).toEqual({
+      project: 'Desktop Chrome',
+      file: 'checkout.spec.ts',
+      line: 6,
+      column: 7,
+      suites: ['Checkout'],
+      title: 'shows total',
+      tags: ['@smoke', '@cart'],
+    });
+  });
+
+  it('lists each logical test once by default', async () => {
+    const [brief, full] = [
+      parseResult(await listTests({})),
+      parseResult(await listTests({ detail: 'full' })),
+    ];
+    expect(Object.keys(brief)).toEqual(['count', 'tests']);
+    expect(Object.keys(brief.tests[0])).toEqual(['title', 'file', 'suites', 'tags']);
+    // Brief detail reports the nearest suite's file, so it merges the nested
+    // shared test of both specs; full detail tells them apart by specFile.
+    expect(brief.count).toBe(9);
+    expect(full.logicalTestCount).toBe(10);
+  });
+
+  it('names the loading spec of tests declared in a helper', async () => {
+    const data = parseResult(
+      await listTests({ detail: 'full', project: 'Desktop Chrome', grep: 'shared nested' })
+    );
+    expect(data).toMatchObject({ count: 2, logicalTestCount: 2, fileCount: 1 });
+    expect(
+      data.tests.map((t: { file: string; specFile: string }) => [t.file, t.specFile]).sort()
+    ).toEqual([
+      ['shared.ts', 'checkout.spec.ts'],
+      ['shared.ts', 'nested/profile.spec.ts'],
+    ]);
+  });
+
+  it.each<[Record<string, unknown>, string[], string]>([
+    [{ project: 'nope' }, ['--project=nope'], 'Project(s) "nope" not found. Available projects:'],
+    [{ project: 'nope*' }, ['--project=nope*'], 'No projects matched. Available projects:'],
+    [{ grep: '(' }, ['--grep=('], 'Invalid regular expression'],
+    [{ spec: '(' }, ['('], 'Invalid regular expression'],
+    [{ grep: 'matches nothing' }, ['--grep=matches nothing'], 'No tests found'],
+    [{ spec: '--config=absent.ts' }, ['--', '--config=absent.ts'], 'No tests found'],
+  ])('fails like the CLI for %j', async (args, cliArgs, message) => {
+    const cli = cliList(cliArgs);
+    expect(cli.status).toBe(1);
+    expect(cli.stderr).toContain(message);
+    const result = await listTests(args);
+    expect(result.isError).toBe(true);
+    expect((result.content as TextContent[])[0].text).toContain(message);
+  });
+
+  it('keeps returning an empty list when a tag alone matches nothing', async () => {
+    expect(parseResult(await listTests({ tag: '@absent' }))).toEqual({ count: 0, tests: [] });
+  });
 });
 
 describe.skipIf(SKIP)('MCP server e2e — fixture Playwright project', () => {

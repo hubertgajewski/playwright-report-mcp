@@ -1,4 +1,9 @@
-import { buildListTestsCmd, parseListJson } from '../src/results.js';
+import {
+  buildListTestsCmd,
+  listErrorTexts,
+  parseFullListJson,
+  parseListJson,
+} from '../src/results.js';
 import {
   client,
   parseListTestsResult,
@@ -291,7 +296,7 @@ describe('buildListTestsCmd', () => {
   });
 
   it('appends --grep when a tag is provided', () => {
-    expect(buildListTestsCmd('@smoke')).toEqual([
+    expect(buildListTestsCmd({ tag: '@smoke' })).toEqual([
       'npx',
       'playwright',
       'test',
@@ -300,6 +305,211 @@ describe('buildListTestsCmd', () => {
       '--grep',
       '@smoke',
     ]);
+  });
+
+  it.each([
+    [{ project: 'chromium' }, ['--project', 'chromium']],
+    [{ project: ['Desktop *', 'mobile'] }, ['--project', 'Desktop *', '--project', 'mobile']],
+    // The JSON report names the only project of a config without projects ''.
+    [{ project: '' }, ['--project', '']],
+    [{ spec: 'checkout.spec.ts:12' }, ['--', 'checkout.spec.ts:12']],
+    [{ spec: '--config=other.ts' }, ['--', '--config=other.ts']],
+    [{ grep: 'shows (total|tax)' }, ['--grep', 'shows (total|tax)']],
+    [{ grepInvert: '@slow' }, ['--grep-invert', '@slow']],
+    [
+      { spec: 'checkout', grepInvert: '@slow', grep: 'total', project: ['a', 'b'] },
+      [
+        '--project',
+        'a',
+        '--project',
+        'b',
+        '--grep',
+        'total',
+        '--grep-invert',
+        '@slow',
+        '--',
+        'checkout',
+      ],
+    ],
+  ])('maps %j to CLI arguments', (filters, expected) => {
+    expect(buildListTestsCmd(filters).slice(5)).toEqual(expected);
+  });
+});
+
+/** Serializes a report with the top-level fields Playwright always writes. */
+const jsonReport = (fields: Record<string, unknown> = {}) =>
+  JSON.stringify({ config: {}, suites: [], errors: [], stats: {}, ...fields });
+
+// One describe loop over two titles, configured for three projects. Playwright
+// merges the projects of a test into one spec or repeats the spec per project.
+const loopReport = (merged: boolean) => {
+  const projects = ['chromium', 'firefox', 'webkit'];
+  const spec = (names: string[]) => ({
+    title: 'opens donate page',
+    file: 'donate.spec.ts',
+    line: 4,
+    column: 5,
+    tags: ['smoke'],
+    tests: names.map((projectName) => ({ projectName, results: [] })),
+  });
+  return jsonReport({
+    suites: [
+      {
+        title: 'donate.spec.ts',
+        file: 'donate.spec.ts',
+        specs: [],
+        suites: ['signed in', 'signed out'].map((title) => ({
+          title,
+          file: 'donate.spec.ts',
+          specs: merged ? [spec(projects)] : projects.map((name) => spec([name])),
+        })),
+      },
+    ],
+  });
+};
+
+describe('parseFullListJson', () => {
+  it.each([true, false])('keeps every suite and project combination (merged: %s)', (merged) => {
+    const entry = (state: string, project: string) => ({
+      project,
+      file: 'donate.spec.ts',
+      line: 4,
+      column: 5,
+      suites: [state],
+      title: 'opens donate page',
+      tags: ['@smoke'],
+    });
+    expect(parseFullListJson(loopReport(merged))).toEqual({
+      count: 6,
+      logicalTestCount: 2,
+      fileCount: 1,
+      tests: ['signed in', 'signed out'].flatMap((state) =>
+        ['chromium', 'firefox', 'webkit'].map((project) => entry(state, project))
+      ),
+    });
+  });
+
+  it('distinguishes tests that several spec files load from one helper', () => {
+    const suite = (file: string) => ({
+      title: file,
+      file,
+      specs: [
+        {
+          title: 'shared',
+          file: 'helper.ts',
+          line: 2,
+          column: 3,
+          tests: [{ projectName: 'chromium' }],
+        },
+      ],
+    });
+    const data = parseFullListJson(
+      jsonReport({ suites: [suite('a.spec.ts'), suite('b.spec.ts')] })
+    );
+    // The CLI counts declaring files, so both tests are in one file.
+    expect(data).toMatchObject({ count: 2, logicalTestCount: 2, fileCount: 1 });
+    expect(data.tests.map(({ file, specFile }) => [file, specFile])).toEqual([
+      ['helper.ts', 'a.spec.ts'],
+      ['helper.ts', 'b.spec.ts'],
+    ]);
+  });
+
+  it('keeps the loading spec when a helper declares a describe block', () => {
+    const suite = (file: string) => ({
+      title: file,
+      file,
+      specs: [],
+      suites: [
+        {
+          title: 'outer',
+          file: 'helper.ts',
+          specs: [],
+          suites: [
+            {
+              title: 'inner',
+              file: 'helper.ts',
+              specs: [
+                {
+                  title: 'shared',
+                  file: 'helper.ts',
+                  line: 4,
+                  column: 5,
+                  tests: [{ projectName: 'chromium' }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const data = parseFullListJson(
+      jsonReport({ suites: [suite('a.spec.ts'), suite('b.spec.ts')] })
+    );
+    expect(data).toMatchObject({ count: 2, logicalTestCount: 2, fileCount: 1 });
+    expect(data.tests).toMatchObject([
+      { file: 'helper.ts', specFile: 'a.spec.ts', suites: ['outer', 'inner'] },
+      { file: 'helper.ts', specFile: 'b.spec.ts', suites: ['outer', 'inner'] },
+    ]);
+  });
+
+  it.each([
+    ['one JSON log', '{"level":"info"}\n'],
+    ['several JSON logs', '{"level":"info"}\n{\n  "a": {}\n}\n'],
+    ['a log with a suites array', '{"suites":[]}\n'],
+    ['a log with unbalanced quotes or braces', '{ say "hi }\n{ open\n'],
+  ])('finds the report after %s', (_, log) => {
+    const report = loopReport(true);
+    expect(parseFullListJson(log + report)).toEqual(parseFullListJson(report));
+    expect(parseListJson(log + report)).toEqual(parseListJson(report));
+  });
+
+  it.each(['{"level":"info"}', '{"suites":[]}', '{ open'])(
+    'finds the report before a trailing %s log',
+    (log) => {
+      const report = loopReport(true);
+      expect(parseFullListJson(`${report}\n${log}\n`)).toEqual(parseFullListJson(report));
+      expect(parseListJson(`${report}\n${log}\n`)).toEqual(parseListJson(report));
+    }
+  );
+
+  // Rescanning the output for every unclosed brace would exceed the test timeout.
+  const unclosed = '{ open\n'.repeat(20_000);
+  const padding = 'x'.repeat(1_000_000);
+
+  it('finds a large report after many unclosed braces', () => {
+    const report = jsonReport({ padding });
+    expect(parseFullListJson(unclosed + report).count).toBe(0);
+  });
+
+  it('stops searching output with many unclosed braces and no report', () => {
+    expect(() => parseFullListJson(unclosed + padding)).toThrow('too many unbalanced braces');
+  });
+
+  it.each(['{"level":"info"}', '{"suites":[]}'])('throws when only %s is printed', (log) => {
+    expect(() => parseFullListJson(log)).toThrow('no JSON test report');
+  });
+
+  it('throws when a spec has no source location', () => {
+    const report = { suites: [{ specs: [{ title: 't', line: 1, tests: [] }] }] };
+    expect(() => parseFullListJson(jsonReport(report))).toThrow(/column/);
+  });
+});
+
+describe('listErrorTexts', () => {
+  it('returns messages and thrown values with their locations', () => {
+    const errors = [
+      { message: 'Error: No tests found' },
+      { value: "'boom'", location: { file: '/p/a.spec.ts', line: 3, column: 1 } },
+      {},
+    ];
+    expect(listErrorTexts(jsonReport({ errors }))).toEqual([
+      'Error: No tests found',
+      "'boom'\n    at /p/a.spec.ts:3:1",
+    ]);
+  });
+
+  it.each(['', 'no json', '{"suites":[]}'])('returns nothing for %j', (stdout) => {
+    expect(listErrorTexts(stdout)).toEqual([]);
   });
 });
 
@@ -358,6 +568,104 @@ describe('list_tests — via MCP client', () => {
     const args = spawnSyncMock.mock.calls[0][1] as string[];
     expect(args).toContain('--grep');
     expect(args).toContain('@smoke');
+  });
+
+  it('returns the full inventory when requested', async () => {
+    spawnSyncMock.mockReturnValueOnce(spawnSyncResult({ stdout: loopReport(true) }));
+    const result = await client.callTool({ name: 'list_tests', arguments: { detail: 'full' } });
+    expect(result.isError).toBeFalsy();
+    const data = JSON.parse((result.content as TextContent[])[0].text);
+    expect(data).toEqual(parseFullListJson(loopReport(true)));
+  });
+
+  it('keeps the brief response shape when filters are used', async () => {
+    spawnSyncMock.mockReturnValueOnce(spawnSyncResult({ stdout: loopReport(true) }));
+    const result = await client.callTool({
+      name: 'list_tests',
+      arguments: { project: ['chromium', 'fire*'], spec: 'donate', grep: 'opens', grepInvert: 'x' },
+    });
+    expect(JSON.parse((result.content as TextContent[])[0].text)).toEqual({
+      count: 2,
+      tests: parseListJson(loopReport(true)),
+    });
+    expect((spawnSyncMock.mock.calls[0][1] as string[]).slice(4)).toEqual([
+      '--project',
+      'chromium',
+      '--project',
+      'fire*',
+      '--grep',
+      'opens',
+      '--grep-invert',
+      'x',
+      '--',
+      'donate',
+    ]);
+  });
+
+  const noTestsFound = () =>
+    spawnSyncResult({
+      status: 1,
+      stdout: jsonReport({ errors: [{ message: 'Error: No tests found' }] }),
+    });
+
+  it.each([
+    { detail: 'full' },
+    { project: 'a' },
+    { spec: 'a' },
+    { grep: 'a' },
+    { grepInvert: 'a' },
+    { detail: 'full', tag: '@none' },
+  ])('reports a CLI discovery failure for %j', async (args) => {
+    spawnSyncMock.mockReturnValueOnce(noTestsFound());
+    const result = await client.callTool({ name: 'list_tests', arguments: args });
+    expect(result.isError).toBe(true);
+    expect((result.content as TextContent[])[0].text).toBe(
+      'ERROR: Playwright test discovery failed (exit code 1): Error: No tests found'
+    );
+  });
+
+  it.each([{ detail: 'full' }, { grep: 'a' }])(
+    'reports a missing report instead of an empty inventory for %j',
+    async (args) => {
+      spawnSyncMock.mockReturnValueOnce(spawnSyncResult({ stdout: '{"level":"info"}\n' }));
+      const result = await client.callTool({ name: 'list_tests', arguments: args });
+      expect(result.isError).toBe(true);
+      expect((result.content as TextContent[])[0].text).toContain('no JSON test report');
+    }
+  );
+
+  it('reports stderr when Playwright fails before writing a report', async () => {
+    spawnSyncMock.mockReturnValueOnce(
+      spawnSyncResult({
+        status: 1,
+        stdout: '{"errors":[{"message":"logged by the config"}]}',
+        stderr: '\u001b[31mError: Project(s) "x" not found.\u001b[39m\n',
+      })
+    );
+    const result = await client.callTool({ name: 'list_tests', arguments: { project: 'x' } });
+    expect(result.isError).toBe(true);
+    expect((result.content as TextContent[])[0].text).toBe(
+      'ERROR: Playwright test discovery failed (exit code 1): Error: Project(s) "x" not found.'
+    );
+  });
+
+  it.each([{}, { tag: '@none' }])('still returns an empty list for %j', async (args) => {
+    spawnSyncMock.mockReturnValueOnce(noTestsFound());
+    const result = await client.callTool({ name: 'list_tests', arguments: args });
+    expect(parseListTestsResult(result)).toEqual({ count: 0, tests: [] });
+  });
+
+  it.each([
+    { tag: '@smoke', grep: 'total' },
+    { project: [] },
+    { spec: '' },
+    { grep: '' },
+    { grepInvert: '' },
+    { detail: 'summary' },
+  ])('rejects %j before discovery', async (args) => {
+    const result = await client.callTool({ name: 'list_tests', arguments: args });
+    expect(result.isError).toBe(true);
+    expect(spawnSyncMock).not.toHaveBeenCalled();
   });
 
   it('returns error when Playwright cannot be spawned', async () => {

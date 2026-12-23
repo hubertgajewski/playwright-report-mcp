@@ -93,6 +93,36 @@ const ListReportSchema = z.object({
   suites: z.array(ListSuiteSchema).optional().default([]),
 });
 
+const FullListReportSchema = z.object({
+  suites: z.array(
+    createSuiteSchema(
+      ListSpecSchema.extend({
+        file: z.string(),
+        column: z.number(),
+        tests: z.array(z.object({ projectName: z.string() })),
+      }),
+      false
+    )
+  ),
+});
+
+// Fields the JSON reporter always writes, used to tell its report from logged JSON.
+const ReportShapeSchema = z.object({
+  config: z.object({}),
+  suites: z.array(z.unknown()),
+  stats: z.object({}),
+});
+
+const ListErrorsSchema = z.object({
+  errors: z.array(
+    z.object({
+      message: z.string().optional(),
+      value: z.string().optional(),
+      location: z.object({ file: z.string(), line: z.number(), column: z.number() }).optional(),
+    })
+  ),
+});
+
 // ---------- types (subset of Playwright JSON reporter output) ----------
 
 export type PwAttachment = z.infer<typeof AttachmentSchema>;
@@ -165,27 +195,35 @@ export function readLastReport(config: ResultsPathConfig, dir: string): PwReport
  * Yields each spec with its file and the titles of its enclosing `describe`
  * suites, outermost first. Top-level suites are Playwright's per-file suites,
  * so their titles (the file path) are not part of `suites`.
+ *
+ * `file` comes from the nearest suite, which is a helper file when a helper
+ * declares the `describe`; `specFile` is always the per-file suite's file.
  */
 function* walkSuiteSpecs<TSpec>(
   suites: Array<SuiteNode<TSpec>>,
   filePath = ''
-): Generator<{ spec: TSpec; file: string; suites: string[] }> {
+): Generator<{ spec: TSpec; file: string; specFile: string; suites: string[] }> {
   const stack = suites
-    .map((suite) => ({ suite, filePath, titlePath: null as string[] | null }))
+    .map((suite) => ({
+      suite,
+      filePath,
+      specFile: suite.file ?? filePath,
+      titlePath: null as string[] | null,
+    }))
     .reverse();
 
   while (stack.length > 0) {
-    const { suite, filePath: inheritedFile, titlePath: parentPath } = stack.pop()!;
+    const { suite, filePath: inheritedFile, specFile, titlePath: parentPath } = stack.pop()!;
     const file = suite.file ?? inheritedFile;
     const titlePath = parentPath === null ? [] : [...parentPath, suite.title ?? ''];
     const nestedSuites = suite.suites ?? [];
 
     for (const spec of suite.specs ?? []) {
-      yield { spec, file, suites: titlePath };
+      yield { spec, file, specFile, suites: titlePath };
     }
 
     for (let i = nestedSuites.length - 1; i >= 0; i--) {
-      stack.push({ suite: nestedSuites[i], filePath: file, titlePath });
+      stack.push({ suite: nestedSuites[i], filePath: file, specFile, titlePath });
     }
   }
 }
@@ -312,20 +350,34 @@ export function resultsFileStatus(
   };
 }
 
-export function buildListTestsCmd(tag?: string): string[] {
+export interface ListTestsFilters {
+  /** Passed as `--grep`, like `grep`; callers must not set both. */
+  tag?: string;
+  project?: string | string[];
+  spec?: string;
+  grep?: string;
+  grepInvert?: string;
+}
+
+/** Playwright applies every filter itself, so results match its CLI. */
+export function buildListTestsCmd(filters: ListTestsFilters = {}): string[] {
+  const { tag, project = [], spec, grep, grepInvert } = filters;
   const cmd = ['npx', 'playwright', 'test', '--list', '--reporter=json'];
-  if (tag) cmd.push('--grep', tag);
+  for (const name of [project].flat()) cmd.push('--project', name);
+  const pattern = grep ?? tag;
+  if (pattern) cmd.push('--grep', pattern);
+  if (grepInvert) cmd.push('--grep-invert', grepInvert);
+  // `--` keeps a pattern that starts with a dash from being parsed as an option.
+  if (spec) cmd.push('--', spec);
   return cmd;
 }
 
 /**
- * Extract a balanced JSON object from stdout. The JSON reporter writes `{` at
- * column 0; we scan forward tracking string state and brace depth so that any
- * trailing warnings Playwright prints after the report don't poison the slice.
+ * Slice the balanced JSON object that opens at `start`, tracking string state
+ * and brace depth so that text after the object is left out. Returns null when
+ * the object never closes.
  */
-function extractJsonObject(stdout: string): string {
-  const start = stdout.search(/^\{/m);
-  if (start < 0) throw new Error('Playwright --list output contained no JSON object.');
+function sliceJsonObject(stdout: string, start: number): string | null {
   let depth = 0;
   let inString = false;
   let escape = false;
@@ -347,37 +399,146 @@ function extractJsonObject(stdout: string): string {
     if (c === '{') depth++;
     else if (c === '}' && --depth === 0) return stdout.slice(start, i + 1);
   }
-  throw new Error('Playwright --list output had unbalanced JSON braces.');
+  return null;
 }
 
-export interface ListedTest {
+// An unclosed `{` is scanned to the end of the output, so many of them would
+// block the server. This allows several passes over the largest output.
+const MAX_REPORT_SCAN_CHARS = 50_000_000;
+
+/**
+ * Find the JSON reporter's object in stdout. The reporter writes `{` at column
+ * 0, but so can a config or spec file that logs JSON, so only an object with the
+ * reporter's own top-level fields counts as the report. Playwright reports after
+ * loading those files, so the search runs backwards and usually ends at the
+ * first candidate. Without a report it throws, or returns another object if
+ * `requireReport` is false and there is one.
+ */
+function findListReport(stdout: string, requireReport = true): unknown {
+  const text = `\n${stdout}`;
+  let fallback: unknown;
+  let error: unknown;
+  let scanned = 0;
+  let newline = text.lastIndexOf('\n{');
+  while (newline !== -1) {
+    if (scanned > MAX_REPORT_SCAN_CHARS) {
+      throw new Error(
+        'Playwright --list output had too many unbalanced braces to find the report.'
+      );
+    }
+    const json = sliceJsonObject(text, newline + 1);
+    scanned += json?.length ?? text.length - newline;
+    try {
+      if (json === null) throw new Error('Playwright --list output had unbalanced JSON braces.');
+      const value: unknown = JSON.parse(json);
+      if (ReportShapeSchema.safeParse(value).success) return value;
+      fallback = value;
+    } catch (e) {
+      error = e;
+    }
+    newline = newline === 0 ? -1 : text.lastIndexOf('\n{', newline - 1);
+  }
+  if (!requireReport && fallback !== undefined) return fallback;
+  throw error ?? new Error('Playwright --list output contained no JSON test report.');
+}
+
+interface ListedTestIdentity {
   title: string;
-  file: string;
   /** Enclosing `describe` titles, outermost first; empty for top-level tests. */
   suites: string[];
   tags: string[];
+}
+
+export interface ListedTest extends ListedTestIdentity {
+  file: string;
+}
+
+export interface ListedProjectTest extends ListedTestIdentity {
+  project: string;
+  /** Where the test is declared: a helper file when a helper declares it. */
+  file: string;
+  line: number;
+  column: number;
+  /** The spec file that loaded the test; set only when it differs from `file`. */
+  specFile?: string;
+}
+
+function normalizeTags(tags: string[] = []): string[] {
+  return tags.map((t) => (t.startsWith('@') ? t : `@${t}`));
+}
+
+/**
+ * Identifies a logical test across projects. Tests generated in a loop share
+ * file, line and title, so the suite path is what tells them apart.
+ */
+function logicalTestKey(file: string, line: number, suites: string[], title: string): string {
+  return JSON.stringify([file, line, suites, title]);
 }
 
 /**
  * Parse `npx playwright test --list --reporter=json` stdout into a list of
  * logical tests with @-prefixed tags, one entry per test across projects.
  * Dotenv/warning lines before or after the JSON body are tolerated; malformed
- * or missing JSON throws.
+ * or missing JSON throws. An object without `suites` is read as an empty report
+ * unless `requireReport` is set.
  */
-export function parseListJson(stdout: string): ListedTest[] {
-  const parsed: unknown = JSON.parse(extractJsonObject(stdout));
-  const report = ListReportSchema.parse(parsed);
+export function parseListJson(stdout: string, requireReport = false): ListedTest[] {
+  const report = ListReportSchema.parse(findListReport(stdout, requireReport));
 
-  // Tests generated in a loop share file, line and title, so the suite path is
-  // what tells them apart. Repeats of the same key are per-project copies.
   const seen = new Set<string>();
   const tests: ListedTest[] = [];
   for (const { spec, file, suites } of walkSuiteSpecs(report.suites)) {
-    const key = JSON.stringify([file, spec.line, suites, spec.title]);
+    const key = logicalTestKey(file, spec.line, suites, spec.title);
     if (seen.has(key)) continue;
     seen.add(key);
-    const tags = (spec.tags ?? []).map((t) => (t.startsWith('@') ? t : `@${t}`));
-    tests.push({ title: spec.title, file, suites, tags });
+    tests.push({ title: spec.title, file, suites, tags: normalizeTags(spec.tags) });
   }
   return tests;
+}
+
+/**
+ * Parse the same output as `parseListJson` into the inventory the CLI prints:
+ * one entry per test and project, counted like the CLI's "Total" line.
+ */
+export function parseFullListJson(stdout: string) {
+  const report = FullListReportSchema.parse(findListReport(stdout));
+
+  const logicalTests = new Set<string>();
+  const files = new Set<string>();
+  const tests: ListedProjectTest[] = [];
+  for (const { spec, specFile, suites } of walkSuiteSpecs(report.suites)) {
+    logicalTests.add(logicalTestKey(specFile, spec.line, suites, spec.title));
+    files.add(spec.file);
+    // Playwright may or may not merge the projects of one test into one spec.
+    for (const { projectName } of spec.tests) {
+      tests.push({
+        project: projectName,
+        file: spec.file,
+        line: spec.line,
+        column: spec.column,
+        ...(specFile === spec.file ? {} : { specFile }),
+        suites,
+        title: spec.title,
+        tags: normalizeTags(spec.tags),
+      });
+    }
+  }
+  return { count: tests.length, logicalTestCount: logicalTests.size, fileCount: files.size, tests };
+}
+
+/** Errors in the `--list` report; empty when Playwright failed before reporting. */
+export function listErrorTexts(stdout: string): string[] {
+  try {
+    return ListErrorsSchema.parse(findListReport(stdout)).errors.flatMap(
+      ({ message, value, location }) => {
+        const text = message ?? value;
+        if (text === undefined) return [];
+        return location
+          ? `${text}\n    at ${location.file}:${location.line}:${location.column}`
+          : text;
+      }
+    );
+  } catch {
+    return [];
+  }
 }
