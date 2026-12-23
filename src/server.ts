@@ -4,6 +4,15 @@ import { closeSync, constants, fstatSync, openSync } from 'fs';
 import { readUpTo } from './bounded-read.js';
 import { stripVTControlCharacters } from 'node:util';
 import { z } from 'zod';
+import {
+  attachmentCsv,
+  failedTestsCsv,
+  listTestsCsv,
+  runReportCsv,
+  runStatusCsv,
+  type FailedTestsResponse,
+} from './csv-responses.js';
+import { CsvTooLargeError } from './csv.js';
 import { loadConfig, type ServerConfig } from './config.js';
 import { validateEnvOverrides } from './env-policy.js';
 import { errorMessage } from './errors.js';
@@ -16,8 +25,8 @@ import {
   parseFullListJson,
   parseListJson,
   readLastReportResult,
-  resultErrorText,
   resultErrorTexts,
+  resultPlainErrorText,
   RUN_TESTS_DETAIL_LEVELS,
   summarizeRunReport,
   type PwReport,
@@ -34,9 +43,20 @@ function runPlaywright(cmd: string[], cwd: string, timeoutMs: number, env: NodeJ
   });
 }
 
-function ok(data: unknown, pretty: boolean) {
-  const text = pretty ? JSON.stringify(data, null, 2) : JSON.stringify(data);
-  return { content: [{ type: 'text' as const, text }] };
+interface ResponseOptions {
+  format: 'csv' | 'json';
+  pretty: boolean;
+}
+
+function ok<T>(data: T, toCsv: (data: T) => string, { format, pretty }: ResponseOptions) {
+  try {
+    const text =
+      format === 'csv' ? toCsv(data) : JSON.stringify(data, null, pretty ? 2 : undefined);
+    return { content: [{ type: 'text' as const, text }] };
+  } catch (e) {
+    if (e instanceof CsvTooLargeError) return err(e.message);
+    throw e;
+  }
 }
 
 function err(message: string) {
@@ -152,16 +172,21 @@ function withWorkingDir(
   return handler(wd);
 }
 
-const prettyField = z
-  .boolean()
-  .default(false)
-  .describe('Pretty-print the JSON response with two-space indentation. Defaults to compact JSON.');
+const formatFields = {
+  format: z
+    .enum(['csv', 'json'])
+    .default('csv')
+    .describe(
+      'In CSV, exitCode, stats, and totals are on the first row only; any other empty cell or missing column means no value. Backslash escapes are as in JSON; \\e is an empty string.'
+    ),
+  pretty: z.boolean().default(false).describe('Indent JSON. No effect on CSV.'),
+};
 
 const envField = z
   .record(z.string(), z.string())
   .optional()
   .describe(
-    'Environment variable overrides for the Playwright child process. Each key must be listed in PW_ALLOWED_ENV. Dangerous names (NODE_*, NPM_CONFIG_*, PATH, proxies, secrets) are always rejected. Values are never echoed in get_run_status.'
+    'Environment variable overrides for the Playwright child process. Each key must be listed in PW_ALLOWED_ENV. Dangerous names (NODE_*, NPM_CONFIG_*, PATH, proxies, secrets) are always rejected.'
   );
 
 function spawnFailure(result: ReturnType<typeof runPlaywright>, timeoutMessage: string) {
@@ -285,7 +310,7 @@ export function createServer(options: CreateServerOptions = {}) {
     'run_tests',
     {
       description:
-        'Run Playwright tests and return structured results. Foreground runs return exitCode, stats, unexpected failures, and flaky tests by default; set detail to "full" for every test result. Background runs (wait false) return the same progress fields as get_run_status by default; set detail to "full" for process and results.json metadata.',
+        "Run Playwright tests and return exitCode, stats, and the failed and flaky tests with their errors. With wait false, return the run's progress instead.",
       inputSchema: z.object({
         workingDirectory: workingDirectoryField,
         spec: z.string().optional().describe('Spec file path, e.g. tests/navigation.spec.ts'),
@@ -315,14 +340,9 @@ export function createServer(options: CreateServerOptions = {}) {
           .boolean()
           .optional()
           .describe(
-            'Run with a visible browser window. Omitting or setting false leaves playwright.config.ts intact — Playwright has no --no-headed flag, so false does not force headless when the config sets headed.'
+            'Run with a visible browser window. false keeps the playwright.config.ts setting; it does not force headless.'
           ),
-        workers: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe('Number of parallel workers (positive integer).'),
+        workers: z.number().int().positive().optional().describe('Number of parallel workers.'),
         retries: z
           .number()
           .int()
@@ -335,7 +355,9 @@ export function createServer(options: CreateServerOptions = {}) {
           .positive()
           .optional()
           .describe('Stop the run after this many failures.'),
-        env: envField,
+        env: envField.describe(
+          `${envField.description} Values are never echoed in get_run_status.`
+        ),
         trace: z
           .enum([
             'on',
@@ -352,9 +374,9 @@ export function createServer(options: CreateServerOptions = {}) {
           .enum(RUN_TESTS_INPUT_DETAIL_LEVELS)
           .optional()
           .describe(
-            'Response detail. Foreground: "summary" returns exitCode and stats only; "failures" (default) adds every unexpected test with its final error, plus flaky tests; "full" returns every test result for every project, including every final-attempt error in an errors array. Background (wait false): "progress" (default) returns runId, state, elapsedMs, progress, exitCode, error, stats, and signal when set; "full" adds tracking, pid, timestamps, timeoutMs, command, envKeys, and results.json metadata. "progress" is rejected for foreground runs; "summary" and "failures" are ignored for background runs.'
+            'Response detail. Foreground: "summary" returns exitCode and stats only; "failures" (default) adds every unexpected test with its final error, plus flaky tests; "full" returns every test result for every project, including every final-attempt error. Background (wait false): "progress" (default) returns runId, state, elapsedMs, progress, exitCode, error, stats, and signal when set; "full" adds tracking, pid, timestamps, timeoutMs, command, envKeys, and results.json metadata. "progress" is rejected for foreground runs; "summary" and "failures" are ignored for background runs.'
           ),
-        pretty: prettyField,
+        ...formatFields,
       }),
     },
     async ({
@@ -372,6 +394,7 @@ export function createServer(options: CreateServerOptions = {}) {
       env,
       trace,
       detail,
+      format,
       pretty,
     }) => {
       return withWorkingDir(config, workingDirectory, async (wd) => {
@@ -407,7 +430,8 @@ export function createServer(options: CreateServerOptions = {}) {
           // detail existed, so they keep selecting the default.
           return ok(
             runTracker.runStatus(started.run, detail === 'full' ? 'full' : 'progress'),
-            pretty
+            runStatusCsv,
+            { format, pretty }
           );
         }
 
@@ -431,7 +455,8 @@ export function createServer(options: CreateServerOptions = {}) {
 
         return ok(
           summarizeRunReport(report.report, result.status ?? -1, detail ?? 'failures'),
-          pretty
+          runReportCsv,
+          { format, pretty }
         );
       });
     }
@@ -441,7 +466,7 @@ export function createServer(options: CreateServerOptions = {}) {
     'get_run_status',
     {
       description:
-        'Return status for a tracked Playwright run. Pass runId for a specific background run, or omit it to inspect the latest tracked run for a workingDirectory. If no tracked run exists, returns idle with the saved report stats; pass detail "full" for results.json metadata. It does not inspect unrelated OS processes.',
+        'Return status for a tracked Playwright run. If no tracked run exists, returns idle with the saved report stats. It does not inspect unrelated OS processes.',
       inputSchema: z.object({
         workingDirectory: runStatusWorkingDirectoryField,
         runId: z
@@ -454,10 +479,10 @@ export function createServer(options: CreateServerOptions = {}) {
           .describe(
             '"progress" (default): runId, state, elapsedMs, progress, exitCode, error, stats, and signal when a signal ended the run. "full": adds tracking, pid, timestamps, timeoutMs, command, envKeys, and results.json metadata.'
           ),
-        pretty: prettyField,
+        ...formatFields,
       }),
     },
-    async ({ workingDirectory, runId, detail, pretty }) => {
+    async ({ workingDirectory, runId, detail, format, pretty }) => {
       if (runId) {
         const run = runTracker.getRun(runId);
         if (!run) return err(`Unknown runId: ${runId}`);
@@ -468,17 +493,18 @@ export function createServer(options: CreateServerOptions = {}) {
                 `workingDirectory "${wd.dir}" does not match runId ${runId} workingDirectory "${run.cwd}".`
               );
             }
-            return ok(runTracker.runStatus(run, detail), pretty);
+            return ok(runTracker.runStatus(run, detail), runStatusCsv, { format, pretty });
           });
         }
-        return ok(runTracker.runStatus(run, detail), pretty);
+        return ok(runTracker.runStatus(run, detail), runStatusCsv, { format, pretty });
       }
 
       return withWorkingDir(config, workingDirectory, (wd) => {
         const run = runTracker.latestRunForDir(wd.dir);
         return ok(
           run ? runTracker.runStatus(run, detail) : runTracker.idleStatus(wd.dir, detail),
-          pretty
+          runStatusCsv,
+          { format, pretty }
         );
       });
     }
@@ -488,19 +514,19 @@ export function createServer(options: CreateServerOptions = {}) {
     'get_failed_tests',
     {
       description:
-        'Return tests with an unexpected outcome in the last run, including unexpected passes of test.fail() tests, grouped by spec with the affected projects, error messages, and attachment names. Expected failures, skipped tests, and tests that pass on retry are omitted.',
+        'Return tests with an unexpected outcome in the last run, including unexpected passes of test.fail() tests, with the affected projects, error messages, and attachment names. Expected failures, skipped tests, and tests that pass on retry are omitted.',
       inputSchema: z.object({
         workingDirectory: workingDirectoryField,
         detail: z
           .enum(['brief', 'full'])
           .default('brief')
           .describe(
-            '"brief" (default) returns the first error as plain text and attachment names. "full" returns every final-attempt error in an errors array with original formatting, plus available attachment paths.'
+            '"brief" (default) returns the first error as plain text and attachment names. "full" returns every final-attempt error with original formatting, plus available attachment paths.'
           ),
-        pretty: prettyField,
+        ...formatFields,
       }),
     },
-    async ({ workingDirectory, detail, pretty }) => {
+    async ({ workingDirectory, detail, format, pretty }) => {
       return withWorkingDir(config, workingDirectory, (wd) => {
         const report = readReportOrError(config, wd.dir, LAST_REPORT_MESSAGES);
         if (!report.ok) return report.response;
@@ -511,14 +537,13 @@ export function createServer(options: CreateServerOptions = {}) {
             .filter((test) => test.status === 'unexpected')
             .map((test) => {
               const last = test.results.at(-1);
-              const error = resultErrorText(last);
               return {
                 project: test.projectName,
                 status: last?.status ?? 'unknown',
                 // Full detail lists every error; brief keeps only the first, as plain text.
                 ...(detail === 'full'
                   ? { errors: resultErrorTexts(last) }
-                  : { error: error === null ? null : stripVTControlCharacters(error) }),
+                  : { error: resultPlainErrorText(last) }),
                 attachments: (last?.attachments ?? []).map(({ name, path }) =>
                   detail === 'full' ? { name, path } : { name }
                 ),
@@ -527,7 +552,8 @@ export function createServer(options: CreateServerOptions = {}) {
           return failures.length === 0 ? [] : [{ title: spec.title, file, failures }];
         });
 
-        return ok({ failedCount: failed.length, tests: failed }, pretty);
+        const response: FailedTestsResponse = { failedCount: failed.length, tests: failed };
+        return ok(response, failedTestsCsv, { format, pretty });
       });
     }
   );
@@ -536,7 +562,7 @@ export function createServer(options: CreateServerOptions = {}) {
     'get_test_attachment',
     {
       description:
-        'Read the content of a named attachment for a specific test from the last run. Returns an ambiguity error listing up to 10 matches, plus a count of the rest, when several projects or files match; pass project and/or file to select one.',
+        'Read the content of a named attachment for a specific test from the last run. Returns an ambiguity error listing up to 10 matches, plus a count of the rest, when several projects or files match; pass project and/or file to select one. In CSV, content keeps its line breaks.',
       inputSchema: z.object({
         workingDirectory: workingDirectoryField,
         testTitle: z.string().describe('Exact test title as shown in the report'),
@@ -544,19 +570,15 @@ export function createServer(options: CreateServerOptions = {}) {
         project: z
           .string()
           .optional()
-          .describe(
-            'Playwright project name, as in the "project" field of get_failed_tests. Selects one match when several projects have a matching attachment; combine with file if needed.'
-          ),
+          .describe('Playwright project name, as in the "project" field of get_failed_tests.'),
         file: z
           .string()
           .optional()
-          .describe(
-            'Spec file, as in the "file" field of get_failed_tests. Selects one match when tests in several files share the title; combine with project if needed.'
-          ),
-        pretty: prettyField,
+          .describe('Spec file, as in the "file" field of get_failed_tests.'),
+        ...formatFields,
       }),
     },
-    async ({ workingDirectory, testTitle, attachmentName, project, file, pretty }) => {
+    async ({ workingDirectory, testTitle, attachmentName, project, file, format, pretty }) => {
       return withWorkingDir(config, workingDirectory, (wd) => {
         const report = readReportOrError(config, wd.dir, LAST_REPORT_MESSAGES);
         if (!report.ok) return report.response;
@@ -664,7 +686,8 @@ export function createServer(options: CreateServerOptions = {}) {
             attachmentName,
             content: content.toString('utf8'),
           },
-          pretty
+          attachmentCsv,
+          { format, pretty }
         );
       });
     }
@@ -674,7 +697,7 @@ export function createServer(options: CreateServerOptions = {}) {
     'list_tests',
     {
       description:
-        'List tests without running them. By default returns each test once with its spec file, enclosing describe suites, and tags; set detail to "full" for the same inventory as "npx playwright test --list", with one entry per project plus line and column. project, spec, grep, and grepInvert filter like the Playwright CLI and can be combined.',
+        'List tests without running them, with their file, describe suites, and tags. project, spec, grep, and grepInvert filter like the Playwright CLI and can be combined.',
       inputSchema: z.object({
         workingDirectory: workingDirectoryField,
         tag: z
@@ -710,7 +733,7 @@ export function createServer(options: CreateServerOptions = {}) {
           .enum(['brief', 'full'])
           .default('brief')
           .describe(
-            '"brief" (default) lists each test once across projects with title, file, suites, and tags. "full" lists every project occurrence and adds project, line, column, logicalTestCount, and fileCount.'
+            '"brief" (default) lists each test once across projects with title, file, suites, and tags. "full" lists every project occurrence, like "npx playwright test --list", and adds project, line, column, logicalTestCount, and fileCount.'
           ),
         timeout: z
           .number()
@@ -719,7 +742,7 @@ export function createServer(options: CreateServerOptions = {}) {
           .default(30_000)
           .describe('Timeout in milliseconds for test discovery. Defaults to 30000.'),
         env: envField,
-        pretty: prettyField,
+        ...formatFields,
       }),
     },
     async ({
@@ -732,6 +755,7 @@ export function createServer(options: CreateServerOptions = {}) {
       detail,
       timeout,
       env,
+      format,
       pretty,
     }) => {
       // Playwright keeps only the last --grep, so one of the two would be ignored.
@@ -771,9 +795,11 @@ export function createServer(options: CreateServerOptions = {}) {
         }
 
         try {
-          if (detail === 'full') return ok(parseFullListJson(stdout), pretty);
+          if (detail === 'full') {
+            return ok(parseFullListJson(stdout), listTestsCsv, { format, pretty });
+          }
           const tests = parseListJson(stdout, cliSemantics);
-          return ok({ count: tests.length, tests }, pretty);
+          return ok({ count: tests.length, tests }, listTestsCsv, { format, pretty });
         } catch (e) {
           return err(
             `Failed to parse Playwright --list JSON output: ${errorMessage(e)}\nstderr: ${result.stderr ?? ''}`

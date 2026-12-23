@@ -72,7 +72,11 @@ describe('get_test_attachment', () => {
     const data = parseAttachmentResult(
       await client.callTool({
         name: 'get_test_attachment',
-        arguments: { testTitle: 'login fails with wrong password', attachmentName: 'diagnosis' },
+        arguments: {
+          testTitle: 'login fails with wrong password',
+          attachmentName: 'diagnosis',
+          format: 'json',
+        },
       })
     );
     expect(data.content).toContain('Button selector');
@@ -313,7 +317,7 @@ describe('get_test_attachment — skips entries without result attempts', () => 
       const data = parseAttachmentResult(
         await client.callTool({
           name: 'get_test_attachment',
-          arguments: { testTitle: 'shared name', attachmentName: 'diag' },
+          arguments: { testTitle: 'shared name', attachmentName: 'diag', format: 'json' },
         })
       );
       expect(data.content).toBe('readable payload');
@@ -424,7 +428,7 @@ describe('get_test_attachment — project and file selectors', () => {
   async function callAttachment(args: Record<string, unknown>) {
     return client.callTool({
       name: 'get_test_attachment',
-      arguments: { testTitle: TITLE, attachmentName: 'diagnosis', ...args },
+      arguments: { testTitle: TITLE, attachmentName: 'diagnosis', format: 'json', ...args },
     });
   }
 
@@ -464,7 +468,7 @@ describe('get_test_attachment — project and file selectors', () => {
   it('accepts project and file values exactly as get_failed_tests reports them', async () => {
     writeTwoProjects();
     const failed = parseFailedTestsResult(
-      await client.callTool({ name: 'get_failed_tests', arguments: {} })
+      await client.callTool({ name: 'get_failed_tests', arguments: { format: 'json' } })
     );
     const test = failed.tests.find((t) => t.title === TITLE)!;
     const firefox = test.failures.find((f) => f.project === 'Firefox')!;

@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from 'fs';
 import { join } from 'path';
+import { stripVTControlCharacters } from 'node:util';
 import { z } from 'zod';
 import { errorMessage } from './errors.js';
 
@@ -241,6 +242,12 @@ export function resultErrorText(result: PwResult | undefined): string | null {
   return result?.error?.message ?? result?.error?.value ?? null;
 }
 
+/** The first error without terminal formatting, which costs many tokens and says nothing. */
+export function resultPlainErrorText(result: PwResult | undefined): string | null {
+  const error = resultErrorText(result);
+  return error === null ? null : stripVTControlCharacters(error);
+}
+
 /**
  * Every error message for an attempt, in Playwright's order and formatting.
  * When no `errors` entry has a message, falls back to the singular error.
@@ -305,7 +312,7 @@ export function summarizeFailures(report: PwReport, exitCode: number) {
         failures.push({
           ...base,
           status: last?.status ?? 'unknown',
-          error: resultErrorText(last),
+          error: resultPlainErrorText(last),
         });
       } else if (test.status === 'flaky') {
         flaky.push({ ...base, retries: Math.max(test.results.length - 1, 0) });

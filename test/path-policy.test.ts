@@ -224,7 +224,7 @@ describe('workingDirectory — positive acceptance on the other three tools (AC5
     const data = parseListTestsResult(
       await client.callTool({
         name: 'list_tests',
-        arguments: { workingDirectory: 'test/fixtures' },
+        arguments: { workingDirectory: 'test/fixtures', format: 'json' },
       })
     );
     expect(data).toEqual({ count: 0, tests: [] });
@@ -236,7 +236,7 @@ describe('workingDirectory — positive acceptance on the other three tools (AC5
     const data = parseFailedTestsResult(
       await client.callTool({
         name: 'get_failed_tests',
-        arguments: { workingDirectory: 'test/fixtures' },
+        arguments: { workingDirectory: 'test/fixtures', format: 'json' },
       })
     );
     expect(data.failedCount).toBe(1);
@@ -251,6 +251,7 @@ describe('workingDirectory — positive acceptance on the other three tools (AC5
           workingDirectory: 'test/fixtures',
           testTitle: 'login fails with wrong password',
           attachmentName: 'diagnosis',
+          format: 'json',
         },
       })
     );

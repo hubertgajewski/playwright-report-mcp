@@ -21,6 +21,7 @@ import { homedir } from 'os';
 import { join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import pkg from '../package.json' with { type: 'json' };
+import { readCsv } from './helpers/csv.js';
 import type { FailedTestsResult, FullFailedTestsResult } from './helpers/mcp.js';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
@@ -98,7 +99,7 @@ describe.skipIf(!existsSync(DIST_INDEX))('MCP stdio protocol negotiation', () =>
 
       const status = await modernClient.callTool({
         name: 'get_run_status',
-        arguments: {},
+        arguments: { format: 'json' },
       });
       expect(status.isError).toBeFalsy();
       const idle = JSON.parse((status.content as TextContent[])[0].text);
@@ -108,7 +109,7 @@ describe.skipIf(!existsSync(DIST_INDEX))('MCP stdio protocol negotiation', () =>
 
       const fullStatus = await modernClient.callTool({
         name: 'get_run_status',
-        arguments: { detail: 'full' },
+        arguments: { detail: 'full', format: 'json' },
       });
       expect(fullStatus.isError).toBeFalsy();
       expect(JSON.parse((fullStatus.content as TextContent[])[0].text)).toMatchObject({
@@ -183,7 +184,7 @@ describe.skipIf(!existsSync(DIST_INDEX) || !fixtureInstalled())('background prog
         const { runId, progress } = parseResult(
           await monitor.callTool({
             name: 'run_tests',
-            arguments: { wait: false, workers: 2, retries: 1, timeout: 30_000 },
+            arguments: { wait: false, workers: 2, retries: 1, timeout: 30_000, format: 'json' },
           })
         );
         expect(progress).toEqual({ current: null, total: null });
@@ -192,7 +193,7 @@ describe.skipIf(!existsSync(DIST_INDEX) || !fixtureInstalled())('background prog
         do {
           await delay(50);
           status = parseResult(
-            await monitor.callTool({ name: 'get_run_status', arguments: { runId } })
+            await monitor.callTool({ name: 'get_run_status', arguments: { runId, format: 'json' } })
           );
           expect(status).not.toHaveProperty('command');
           expect(status).not.toHaveProperty('pid');
@@ -239,7 +240,7 @@ describe.skipIf(!existsSync(DIST_INDEX) || !fixtureInstalled())('list_tests CLI 
   });
 
   const listTests = (args: Record<string, unknown>) =>
-    discovery.callTool({ name: 'list_tests', arguments: args });
+    discovery.callTool({ name: 'list_tests', arguments: { ...args, format: 'json' } });
 
   function cliList(args: string[]) {
     const { status, stdout, stderr } = spawnSync(
@@ -311,6 +312,28 @@ describe.skipIf(!existsSync(DIST_INDEX) || !fixtureInstalled())('list_tests CLI 
       title: 'shows total',
       tags: ['@smoke', '@cart'],
     });
+  });
+
+  it('returns one CSV line per listed test by default', async () => {
+    const args = { detail: 'full', grep: 'shows total' };
+    const result = await discovery.callTool({ name: 'list_tests', arguments: args });
+    expect(result.isError).toBeFalsy();
+    const { rows } = readCsv((result.content as TextContent[])[0].text);
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toEqual({
+      count: '3',
+      logicalTestCount: '1',
+      fileCount: '1',
+      project: 'Desktop Chrome',
+      file: 'checkout.spec.ts',
+      line: '6',
+      column: '7',
+      title: 'shows total',
+      suite1: 'Checkout',
+      tag1: '@smoke',
+      tag2: '@cart',
+    });
+    expect(rows.slice(1).map((row) => row.count)).toEqual([null, null]);
   });
 
   it('lists each logical test once by default', async () => {
@@ -391,7 +414,9 @@ describe.skipIf(SKIP)('MCP server e2e — fixture Playwright project', () => {
 
   describe('list_tests', () => {
     it('returns all tests from the fixture project', async () => {
-      const data = parseResult(await client.callTool({ name: 'list_tests', arguments: {} }));
+      const data = parseResult(
+        await client.callTool({ name: 'list_tests', arguments: { format: 'json' } })
+      );
       expect(data.count).toBeGreaterThanOrEqual(3);
       expect(data.tests.map((t: { title: string }) => t.title)).toContain(
         'deliberately fails with attachment'
@@ -399,9 +424,11 @@ describe.skipIf(SKIP)('MCP server e2e — fixture Playwright project', () => {
     });
 
     it('@smoke tag filter reduces the result count', async () => {
-      const all = parseResult(await client.callTool({ name: 'list_tests', arguments: {} }));
+      const all = parseResult(
+        await client.callTool({ name: 'list_tests', arguments: { format: 'json' } })
+      );
       const smoke = parseResult(
-        await client.callTool({ name: 'list_tests', arguments: { tag: '@smoke' } })
+        await client.callTool({ name: 'list_tests', arguments: { tag: '@smoke', format: 'json' } })
       );
       expect(smoke.count).toBeGreaterThan(0);
       expect(smoke.count).toBeLessThan(all.count);
@@ -418,7 +445,9 @@ describe.skipIf(SKIP)('MCP server e2e — fixture Playwright project', () => {
     let runData: Record<string, unknown>;
 
     beforeAll(async () => {
-      runData = parseResult(await client.callTool({ name: 'run_tests', arguments: {} }));
+      runData = parseResult(
+        await client.callTool({ name: 'run_tests', arguments: { format: 'json' } })
+      );
     }, 120_000);
 
     describe('run_tests', () => {
@@ -441,7 +470,7 @@ describe.skipIf(SKIP)('MCP server e2e — fixture Playwright project', () => {
 
     async function getFailingAttachment(args: { detail?: 'full'; pretty?: boolean }) {
       const data: FailedTestsResult | FullFailedTestsResult = parseResult(
-        await client.callTool({ name: 'get_failed_tests', arguments: args })
+        await client.callTool({ name: 'get_failed_tests', arguments: { ...args, format: 'json' } })
       );
       expect(data.failedCount).toBeGreaterThan(0);
       const failing = data.tests.find((t) => t.title === 'deliberately fails with attachment');
@@ -463,7 +492,7 @@ describe.skipIf(SKIP)('MCP server e2e — fixture Playwright project', () => {
       const result = parseResult(
         await client.callTool({
           name: 'get_test_attachment',
-          arguments: { testTitle, attachmentName: attachment.name },
+          arguments: { testTitle, attachmentName: attachment.name, format: 'json' },
         })
       );
       expect(result.content).toContain('deliberately fails');
@@ -476,7 +505,12 @@ describe.skipIf(SKIP)('MCP server e2e — fixture Playwright project', () => {
         const data = parseResult(
           await client.callTool({
             name: 'run_tests',
-            arguments: { spec: 'tests/homepage.spec.ts', timeout: 120_000, detail: 'full' },
+            arguments: {
+              spec: 'tests/homepage.spec.ts',
+              timeout: 120_000,
+              detail: 'full',
+              format: 'json',
+            },
           })
         );
         expect(typeof data.exitCode).toBe('number');

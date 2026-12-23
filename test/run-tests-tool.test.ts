@@ -26,7 +26,9 @@ import {
   writeReportWithRetriedErrors,
   writeReportWithResults,
 } from './helpers/mcp.js';
+import { readCsv } from './helpers/csv.js';
 import type { TextContent } from './helpers/mcp.js';
+import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 setupMcpClient();
@@ -271,7 +273,7 @@ describe('run_tests — missing results.json', () => {
 describe('run_tests — full detail summarization', () => {
   it('returns stats and per-test statuses sourced from the last results.json', async () => {
     const data = parseRunTestsResult(
-      await client.callTool({ name: 'run_tests', arguments: { detail: 'full' } })
+      await client.callTool({ name: 'run_tests', arguments: { detail: 'full', format: 'json' } })
     );
     expect(data.stats).toEqual(stats);
     expect(data.tests).toHaveLength(2);
@@ -462,7 +464,7 @@ describe('run_tests — edge cases in spawn result', () => {
   it('reports exitCode -1 when spawn result has null status', async () => {
     spawnSyncMock.mockReturnValueOnce(spawnSyncResult({ status: null }));
     const data = parseRunTestsResult(
-      await client.callTool({ name: 'run_tests', arguments: { detail: 'full' } })
+      await client.callTool({ name: 'run_tests', arguments: { detail: 'full', format: 'json' } })
     );
     expect(data.exitCode).toBe(-1);
   });
@@ -487,7 +489,7 @@ describe('run_tests — edge cases in spawn result', () => {
       stats: { expected: 1, unexpected: 0, skipped: 0, duration: 0 },
     });
     const data = parseRunTestsResult(
-      await client.callTool({ name: 'run_tests', arguments: { detail: 'full' } })
+      await client.callTool({ name: 'run_tests', arguments: { detail: 'full', format: 'json' } })
     );
     expect(data.tests[0].results[0]).toMatchObject({
       project: 'Chromium',
@@ -694,7 +696,7 @@ const outcomeReport = {
 describe('run_tests — response detail', () => {
   async function runFull() {
     return parseRunTestsResult(
-      await client.callTool({ name: 'run_tests', arguments: { detail: 'full' } })
+      await client.callTool({ name: 'run_tests', arguments: { detail: 'full', format: 'json' } })
     );
   }
 
@@ -707,7 +709,7 @@ describe('run_tests — response detail', () => {
   it('returns only exitCode and stats for detail "summary"', async () => {
     spawnSyncMock.mockReturnValueOnce(spawnSyncResult({ status: 1 }));
     const data = parseRunTestsSummaryResult(
-      await client.callTool({ name: 'run_tests', arguments: { detail: 'summary' } })
+      await client.callTool({ name: 'run_tests', arguments: { detail: 'summary', format: 'json' } })
     );
     expect(data).toEqual({ exitCode: 1, stats: outcomeStats });
   });
@@ -715,7 +717,7 @@ describe('run_tests — response detail', () => {
   it('defaults to failures detail with every unexpected test and the flaky tests', async () => {
     spawnSyncMock.mockReturnValueOnce(spawnSyncResult({ status: 1 }));
     const data = parseRunTestsFailuresResult(
-      await client.callTool({ name: 'run_tests', arguments: {} })
+      await client.callTool({ name: 'run_tests', arguments: { format: 'json' } })
     );
     expect(data).toEqual({
       exitCode: 1,
@@ -778,7 +780,7 @@ describe('run_tests — response detail', () => {
       .mockReturnValueOnce(spawnSyncResult({ status: 1 }));
 
     const live = parseRunTestsFailuresResult(
-      await client.callTool({ name: 'run_tests', arguments: {} })
+      await client.callTool({ name: 'run_tests', arguments: { format: 'json' } })
     );
     const full = await runFull();
     const inSpec = [
@@ -800,7 +802,7 @@ describe('run_tests — response detail', () => {
       ['full', parseFullFailedTestsResult],
     ] as const) {
       const saved = parse(
-        await client.callTool({ name: 'get_failed_tests', arguments: { detail } })
+        await client.callTool({ name: 'get_failed_tests', arguments: { detail, format: 'json' } })
       );
       expect(saved.failedCount).toBe(3);
       expect(
@@ -839,7 +841,7 @@ describe('run_tests — response detail', () => {
     });
 
     const failures = parseRunTestsFailuresResult(
-      await client.callTool({ name: 'run_tests', arguments: {} })
+      await client.callTool({ name: 'run_tests', arguments: { format: 'json' } })
     ).failures;
     expect(failures.map(({ title, file, line }) => ({ title, file, line }))).toEqual([
       { title: 'declared by a helper', file: 'tests/helpers/shared.ts', line: 42 },
@@ -856,7 +858,7 @@ describe('run_tests — response detail', () => {
       writeReportWithFinalError(error);
 
       const failures = parseRunTestsFailuresResult(
-        await client.callTool({ name: 'run_tests', arguments: {} })
+        await client.callTool({ name: 'run_tests', arguments: { format: 'json' } })
       ).failures;
       expect(failures[0].error).toBe(expected);
 
@@ -871,14 +873,27 @@ describe('run_tests — response detail', () => {
       writeReportWithFinalErrors(error, errors);
 
       const failures = parseRunTestsFailuresResult(
-        await client.callTool({ name: 'run_tests', arguments: {} })
+        await client.callTool({ name: 'run_tests', arguments: { format: 'json' } })
       ).failures;
-      expect(failures[0].error).toBe(error);
+      expect(failures[0].error).toBe(stripVTControlCharacters(error));
 
       const full = await runFull();
       expect(full.tests[0].results[0].errors).toEqual(errors);
     }
   );
+
+  it('strips ANSI codes from failures in both formats and keeps them in full detail', async () => {
+    const colored = 'Expected: \x1b[32m2\x1b[39m\n\x1b[2m  Received: \x1b[22m\x1b[31m1\x1b[39m  ';
+    const plain = 'Expected: 2\n  Received: 1  ';
+    writeReportWithFinalError({ message: colored });
+
+    const json = await client.callTool({ name: 'run_tests', arguments: { format: 'json' } });
+    expect(parseRunTestsFailuresResult(json).failures[0].error).toBe(plain);
+    const csv = await client.callTool({ name: 'run_tests', arguments: {} });
+    expect(readCsv((csv.content as TextContent[])[0].text).rows[0].error).toBe(plain);
+
+    expect((await runFull()).tests[0].results[0].errors).toEqual([colored]);
+  });
 
   it('falls back to the singular error once in full detail when errors is empty', async () => {
     writeReportWithResults([
@@ -918,7 +933,7 @@ describe('run_tests — response detail', () => {
       stats: { expected: 1, unexpected: 0, flaky: 0, skipped: 0, duration: 800 },
     });
     const data = parseRunTestsFailuresResult(
-      await client.callTool({ name: 'run_tests', arguments: {} })
+      await client.callTool({ name: 'run_tests', arguments: { format: 'json' } })
     );
     expect(data).toEqual({
       exitCode: 0,
@@ -950,7 +965,7 @@ describe('run_tests — response detail', () => {
       stats: { expected: 0, unexpected: 300, skipped: 0, duration: 300 },
     });
     const data = parseRunTestsFailuresResult(
-      await client.callTool({ name: 'run_tests', arguments: {} })
+      await client.callTool({ name: 'run_tests', arguments: { format: 'json' } })
     );
     expect(data.failures).toHaveLength(300);
     expect(data.failures.every((f) => f.error === longMessage)).toBe(true);
@@ -960,7 +975,7 @@ describe('run_tests — response detail', () => {
     writeDefaultReport();
     const result = await client.callTool({
       name: 'run_tests',
-      arguments: { detail: 'full', pretty: true },
+      arguments: { detail: 'full', format: 'json', pretty: true },
     });
     const previous = {
       exitCode: 0,
@@ -1006,15 +1021,19 @@ describe('run_tests — response detail', () => {
   });
 
   it.each(['summary', 'failures', 'full'] as const)(
-    'returns compact JSON by default and identical pretty JSON on request (%s)',
+    'returns compact JSON and identical pretty JSON on request (%s)',
     async (detail) => {
       const compact = (
-        (await client.callTool({ name: 'run_tests', arguments: { detail } }))
+        (await client.callTool({ name: 'run_tests', arguments: { detail, format: 'json' } }))
           .content as TextContent[]
       )[0].text;
       const pretty = (
-        (await client.callTool({ name: 'run_tests', arguments: { detail, pretty: true } }))
-          .content as TextContent[]
+        (
+          await client.callTool({
+            name: 'run_tests',
+            arguments: { detail, format: 'json', pretty: true },
+          })
+        ).content as TextContent[]
       )[0].text;
 
       const parsed: unknown = JSON.parse(compact);
