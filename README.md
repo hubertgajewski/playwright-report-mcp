@@ -59,7 +59,7 @@ There are many Playwright MCP servers that control a browser — they navigate p
 ### What Playwright Report MCP does instead
 
 - Filters `results.json` to only failed tests
-- Returns structured, typed JSON the agent can act on immediately
+- Returns structured CSV or JSON the agent can act on immediately
 - Exposes individual attachments by name so the agent fetches only what it needs
 - Works on results produced by anyone — CI pipeline, a human, or the agent itself
 
@@ -167,9 +167,95 @@ The project-scoped tools accept an optional `workingDirectory` parameter — see
 
 ### Response formatting
 
-Every tool returns compact, single-line JSON by default. Pass `"pretty": true` to any tool for two-space indentation. Both forms parse to the same data, and whitespace inside string values such as error messages and attachment content is preserved. A non-boolean `pretty` is rejected before the tool runs. Error responses are plain `ERROR: ...` text and are not affected.
+Every tool returns CSV by default. Pass `"format": "json"` for nested JSON, which is compact unless `"pretty": true` adds two-space indentation. Both formats carry the same data at every detail level. `pretty` has no effect on CSV. An unsupported `format` or a non-boolean `pretty` is rejected before the tool runs. Error responses are plain `ERROR: ...` text in either format.
 
-Re-serializing recorded responses without indentation reduced response tokens as follows (`o200k_base`, response text only).
+#### CSV rules
+
+The first line is the header. Every other line is one complete record, so a response can be read line by line. The one exception is `get_test_attachment`: it returns a single record, whose `content` keeps its line breaks inside a quoted cell. Cells are quoted as in [RFC 4180](https://www.rfc-editor.org/rfc/rfc4180). After parsing the CSV, decode each cell as follows.
+
+| Cell                | Meaning                                                                                                                                    |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| empty               | No value: `null` or absent in JSON, a list with fewer items than the header has columns for, or a whole-response value after the first row |
+| `\e` (whole cell)   | Empty string                                                                                                                               |
+| `\n`, `\r`, `\t`    | Newline, carriage return, tab                                                                                                              |
+| `\\`                | Backslash, so a literal `\n` in the original text is written as `\\n`                                                                      |
+| `\u` + 4 hex digits | Any other control character (e.g. `\u001b` in ANSI codes), Unicode line separator, or lone surrogate                                       |
+
+Decode the escapes in one left-to-right pass, not one replacement after another. The same rules apply to attachment `content`, except that its newlines are not escaped.
+
+#### CSV columns
+
+Lists become numbered columns, as many as the longest list in the response needs: `error1`, `error2`, and so on. Columns without a value in any record are left out, so a missing column means the same as an empty cell. Read columns by name, since they vary between responses. The table lists all possible columns in order. A response with more than a million cells (rows × columns) returns an error that asks for `"format": "json"` instead.
+
+| Tool and detail                                      | One row per               | Columns                                                                                                                                                                                                               |
+| ---------------------------------------------------- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run_tests` `summary`                                | run                       | `exitCode`, `expected`, `unexpected`, `flaky`, `skipped`, `runDuration`                                                                                                                                               |
+| `run_tests` `failures`                               | unexpected or flaky test  | `summary` columns, `title`, `file`, `line`, `project`, `status`, `retries`, `error`                                                                                                                                   |
+| `run_tests` `full`                                   | test and project          | `summary` columns, `title`, `file`, `ok`, `project`, `status`, `duration`, `error1`…                                                                                                                                  |
+| `get_run_status`, background `run_tests`: `progress` | run                       | `runId`, `state`, `elapsedMs`, `current`, `total`, `exitCode`, `signal`, `error`, `expected`, `unexpected`, `flaky`, `skipped`, `runDuration`                                                                         |
+| `get_run_status`, background `run_tests`: `full`     | run                       | `progress` columns, `tracking`, `pid`, `startedAt`, `completedAt`, `timeoutMs`, `executable`, `arg1`…, `cwd`, `envKey1`…, `resultsPath`, `resultsExists`, `resultsMtimeMs`, `resultsSize`, `resultsUpdatedAfterStart` |
+| `get_failed_tests` `brief`                           | affected test and project | `failedCount`, `title`, `file`, `project`, `status`, `error`, `attachment1`…                                                                                                                                          |
+| `get_failed_tests` `full`                            | affected test and project | `failedCount`, `title`, `file`, `project`, `status`, `error1`…, `attachment1`, `attachmentPath1`…                                                                                                                     |
+| `get_test_attachment`                                | attachment                | `testTitle`, `project`, `file`, `attachmentName`, `content`                                                                                                                                                           |
+| `list_tests` `brief`                                 | test                      | `count`, `title`, `file`, `suite1`…, `tag1`…                                                                                                                                                                          |
+| `list_tests` `full`                                  | test and project          | `count`, `logicalTestCount`, `fileCount`, `project`, `file`, `line`, `column`, `specFile`, `title`, `suite1`…, `tag1`…                                                                                                |
+
+- `expected`, `unexpected`, `flaky`, `skipped`, and `runDuration` are the JSON `stats` (`runDuration` is `stats.duration`).
+- `exitCode`, the stats, `failedCount`, `count`, `logicalTestCount`, and `fileCount` describe the whole response. They are filled on the first row only and empty on the rows after it. When nothing matches, the response has only these columns and one row.
+- In `run_tests` `failures`, a flaky test has the status `flaky` and a `retries` count.
+- `get_failed_tests` and `run_tests` `full` add a `testIndex` column before `title` when different tests share a title and file. Rows with the same index are the same test in different projects.
+
+`get_failed_tests` in two projects, with a multiline error:
+
+```csv
+failedCount,title,file,project,status,error,attachment1
+2,Login test,login.spec.ts,chromium,failed,"Expected: ""ok""\nReceived: ""denied""",screenshot
+,Login test,login.spec.ts,firefox,failed,Invalid credentials,screenshot
+,Cart test,cart.spec.ts,chromium,timedOut,Timeout exceeded,screenshot
+```
+
+`get_failed_tests` when nothing failed:
+
+```csv
+failedCount
+0
+```
+
+`get_run_status` before the first test starts:
+
+```csv
+runId,state,elapsedMs
+run-example,running,3
+```
+
+`get_test_attachment`:
+
+```csv
+testTitle,project,file,attachmentName,content
+Login test,chromium,login.spec.ts,error-context,"- heading ""Sign in""
+- alert: Invalid credentials"
+```
+
+#### Migrating from JSON
+
+> **Breaking change (3.x → next):** Responses are CSV by default. A client that parses responses as JSON must pass `"format": "json"` to every call, which returns the JSON described below for each tool.
+
+#### Response size
+
+Change in response tokens for CSV compared with compact JSON (`o200k_base`, response text only). Each row was measured on its own set of responses, so the rows cannot be added up or averaged.
+
+| Response                    | Change |
+| --------------------------- | -----: |
+| `list_tests`                | −24.4% |
+| `run_tests` `failures`      | −12.4% |
+| `run_tests` `full`          | −14.1% |
+| `get_run_status` `progress` | −36.6% |
+| `get_run_status` `full`     | −26.8% |
+| `get_failed_tests` `brief`  | −22.1% |
+| `get_failed_tests` `full`   |  −6.1% |
+| `get_test_attachment`       |  −7.9% |
+
+For JSON responses, leaving out the indentation reduced response tokens as follows (`o200k_base`, response text only).
 
 | Tool                        | Calls | Pretty tokens | Compact tokens | Reduction |
 | --------------------------- | ----: | ------------: | -------------: | --------: |
@@ -199,19 +285,20 @@ Runs the Playwright test suite and returns structured pass/fail results.
 | `env`              | object (optional)  | String-to-string map merged onto the Playwright child environment. Each key must be listed in `PW_ALLOWED_ENV`. Dangerous and secret names are always rejected. See [Environment overrides](#environment-overrides).                                                                                                               |
 | `trace`            | enum (optional)    | Force Playwright tracing mode, overriding `playwright.config.ts`. One of `on`, `off`, `on-first-retry`, `on-all-retries`, `retain-on-failure`, `retain-on-first-failure`, `retain-on-failure-and-retries`.                                                                                                                         |
 | `detail`           | enum (optional)    | Response detail. Foreground: `summary`, `failures` (default), or `full` — see [Response detail](#response-detail). Background (`wait: false`): `progress` (default) or `full` — see [Background launch](#background-launch). `progress` is rejected for foreground runs; `summary` and `failures` are ignored for background runs. |
-| `pretty`           | boolean (optional) | Pretty-print the response with two-space indentation. Defaults to `false` (compact JSON). Applies to foreground and background responses. See [Response formatting](#response-formatting).                                                                                                                                         |
+| `format`           | enum (optional)    | `csv` (default) or `json`. See [Response formatting](#response-formatting).                                                                                                                                                                                                                                                        |
+| `pretty`           | boolean (optional) | Indent a JSON response with two spaces. Defaults to `false`. Has no effect on CSV.                                                                                                                                                                                                                                                 |
 
-Returns: exit code, run stats, and the individual results selected by `detail`, as compact JSON unless `pretty` is `true`.
+Returns: exit code, run stats, and the individual results selected by `detail`. The tables and examples below describe the JSON structure; see [CSV columns](#csv-columns) for the default format.
 
 #### Response detail
 
 `failures` selects tests by Playwright's own test outcome (`expected`, `unexpected`, `flaky`, `skipped`), so an expected failure (`test.fail()`) is not reported as a failure, an unexpected pass is, and a test that passes on retry is listed as flaky. Each entry's `file` and `line` are the test's own declaration. `full` lists the final attempt for every test and project. In `failures`, `error` is the final attempt's first error: the thrown `Error`'s message or, when a test throws something that is not an `Error` (e.g. `throw 'boom'`), Playwright's string rendering of that value; it is `null` when the attempt has neither. In `full`, `errors` lists every error of the final attempt instead (see [Full-detail errors](#full-detail-errors)). `stats` contains Playwright's `expected`, `unexpected`, `flaky` (when reported), `skipped`, and `duration` counts; other report statistics fields are not included.
 
-| `detail`             | Response                                                                                                                                                                                                                                                                                                                                                                        |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `summary`            | `exitCode` and `stats` only.                                                                                                                                                                                                                                                                                                                                                    |
-| `failures` (default) | `exitCode`, `stats`, and `failures`: one entry per unexpected test and project with `title`, `file`, `line`, `project`, the final attempt `status`, and its full `error` message (`null` when there is none, e.g. an unexpected pass). `failures` is `[]` when nothing was unexpected. Adds `flaky` (with `retries`) only when a test recovered on retry. Nothing is truncated. |
-| `full`               | `exitCode`, `stats`, and `tests` with every spec and its per-project `status`, `duration`, and `errors` (every error of the final attempt).                                                                                                                                                                                                                                     |
+| `detail`             | Response                                                                                                                                                                                                                                                                                                                                                                                                 |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `summary`            | `exitCode` and `stats` only.                                                                                                                                                                                                                                                                                                                                                                             |
+| `failures` (default) | `exitCode`, `stats`, and `failures`: one entry per unexpected test and project with `title`, `file`, `line`, `project`, the final attempt `status`, and its full `error` message without ANSI color codes (`null` when there is none, e.g. an unexpected pass). `failures` is `[]` when nothing was unexpected. Adds `flaky` (with `retries`) only when a test recovered on retry. Nothing is truncated. |
+| `full`               | `exitCode`, `stats`, and `tests` with every spec and its per-project `status`, `duration`, and `errors` (every error of the final attempt).                                                                                                                                                                                                                                                              |
 
 ```json
 {
@@ -239,9 +326,9 @@ Returns: exit code, run stats, and the individual results selected by `detail`, 
 }
 ```
 
-The example is pretty-printed for readability. The default response contains the same data as single-line JSON. For attachment paths, call `get_failed_tests` with `"detail": "full"`.
+The example shows `"format": "json"` and `"pretty": true`. For attachment paths, call `get_failed_tests` with `"detail": "full"`.
 
-> **Breaking change (3.x → next):** Foreground `run_tests` now returns `failures` instead of a `tests` array by default. Background `run_tests` (`wait: false`) and `get_run_status` return only progress fields (see [Status detail](#status-detail)). `get_failed_tests` omits attachment paths and strips ANSI formatting. All tools return compact JSON. For the closest 3.x output, pass `{ "detail": "full", "pretty": true }` to `run_tests` (foreground or background), `get_failed_tests`, or `get_run_status`, and `{ "pretty": true }` to the others. Full-detail `run_tests` results and `get_failed_tests` failures differ from 3.x: they replace `error` with `errors` (see [Full-detail errors](#full-detail-errors)).
+> **Breaking change (3.x → next):** Foreground `run_tests` now returns `failures` instead of a `tests` array by default, with ANSI formatting stripped from errors. Background `run_tests` (`wait: false`) and `get_run_status` return only progress fields (see [Status detail](#status-detail)). `get_failed_tests` omits attachment paths and strips ANSI formatting. All tools return CSV. For the closest 3.x output, pass `{ "detail": "full", "format": "json", "pretty": true }` to `run_tests` (foreground or background), `get_failed_tests`, or `get_run_status`, and `{ "format": "json", "pretty": true }` to the others. Full-detail `run_tests` results and `get_failed_tests` failures differ from 3.x: they replace `error` with `errors` (see [Full-detail errors](#full-detail-errors)).
 
 #### Full-detail errors
 
@@ -249,7 +336,9 @@ Playwright can record several errors for one attempt, such as a test timeout fol
 
 The default `failures` detail of `run_tests` and the `brief` detail of `get_failed_tests` are unchanged and still return one `error`.
 
-Before (3.x), a `run_tests` result with `"detail": "full"`:
+In CSV, the entries are the columns `error1`, `error2`, and so on.
+
+Before (3.x), a `run_tests` JSON result with `"detail": "full"`:
 
 ```json
 {
@@ -278,7 +367,7 @@ After:
 
 #### Background launch
 
-When `wait` is `false`, returns immediately with the same fields as a `get_run_status` poll of the new run at the same `detail` (see [Status detail](#status-detail)). The default `progress` response contains `runId`, `state`, `elapsedMs`, `progress`, `exitCode`, `error`, and `stats`, plus `signal` only when set:
+When `wait` is `false`, returns immediately with the same fields as a `get_run_status` poll of the new run at the same `detail` (see [Status detail](#status-detail)). The default `progress` response contains `runId`, `state`, `elapsedMs`, `progress`, `exitCode`, `error`, and `stats`, plus `signal` only when set. As JSON:
 
 ```json
 {
@@ -312,7 +401,8 @@ Returns the current status for a non-blocking run started by `run_tests` with `w
 | `runId`            | string (optional)  | Run identifier returned by `run_tests wait=false`. When present, this selects a specific tracked run.                                                              |
 | `workingDirectory` | string (optional)  | When `runId` is omitted, returns the latest tracked run for that directory, or `idle` if no match. When supplied with `runId`, it must match that run's directory. |
 | `detail`           | enum (optional)    | `progress` (default) or `full`. See [Status detail](#status-detail).                                                                                               |
-| `pretty`           | boolean (optional) | Pretty-print the response with two-space indentation. Defaults to `false`. See [Response formatting](#response-formatting).                                        |
+| `format`           | enum (optional)    | `csv` (default) or `json`. See [Response formatting](#response-formatting).                                                                                        |
+| `pretty`           | boolean (optional) | Indent a JSON response with two spaces. Defaults to `false`. Has no effect on CSV.                                                                                 |
 
 If both fields are omitted, `workingDirectory` defaults to `"."`. If no run is tracked for the resolved directory, the tool returns `state: "idle"` plus last parsed stats when readable; `detail: "full"` adds `results.json` metadata. It does not process-scan for external `npx playwright test` commands that were not started through this MCP server.
 
@@ -347,7 +437,8 @@ Reads failed tests from the existing `results.json` without re-running tests.
 | ------------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `workingDirectory` | string (optional)  | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`.                                                                                     |
 | `detail`           | enum (optional)    | `brief` (default) returns the first error without ANSI codes and omits attachment paths. `full` returns every error in `errors` and includes available paths. |
-| `pretty`           | boolean (optional) | Pretty-print the response with two-space indentation. Defaults to `false`. See [Response formatting](#response-formatting).                                   |
+| `format`           | enum (optional)    | `csv` (default) or `json`. See [Response formatting](#response-formatting).                                                                                   |
+| `pretty`           | boolean (optional) | Indent a JSON response with two spaces. Defaults to `false`. Has no effect on CSV.                                                                            |
 
 Returns specs with unexpected outcomes. `failedCount` counts specs, not projects or retry attempts. Each spec lists only projects whose Playwright outcome is `unexpected`, including unexpected passes; expected failures, skipped tests, and flaky retries are excluded. The status is the final attempt status, or `unknown` when there are no attempts. As with `run_tests`, the brief `error` falls back to the thrown value when a test throws something that is not an `Error`, and is `null` when there is neither. Full detail returns `errors` instead (see [Full-detail errors](#full-detail-errors)).
 
@@ -355,14 +446,15 @@ Returns specs with unexpected outcomes. `failedCount` counts specs, not projects
 
 Reads the content of a named text attachment for a specific test from the last run.
 
-| Input              | Type               | Description                                                                                                                 |
-| ------------------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| `workingDirectory` | string (optional)  | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`.                                                   |
-| `testTitle`        | string             | Exact test title as shown in the report                                                                                     |
-| `attachmentName`   | string             | Attachment name, e.g. `error-context`, `ai-diagnosis`, `page-html`                                                          |
-| `project`          | string (optional)  | Playwright project name, as in the `project` field of `get_failed_tests`                                                    |
-| `file`             | string (optional)  | Spec file, as in the `file` field of `get_failed_tests`                                                                     |
-| `pretty`           | boolean (optional) | Pretty-print the response with two-space indentation. Defaults to `false`. See [Response formatting](#response-formatting). |
+| Input              | Type               | Description                                                                        |
+| ------------------ | ------------------ | ---------------------------------------------------------------------------------- |
+| `workingDirectory` | string (optional)  | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`.          |
+| `testTitle`        | string             | Exact test title as shown in the report                                            |
+| `attachmentName`   | string             | Attachment name, e.g. `error-context`, `ai-diagnosis`, `page-html`                 |
+| `project`          | string (optional)  | Playwright project name, as in the `project` field of `get_failed_tests`           |
+| `file`             | string (optional)  | Spec file, as in the `file` field of `get_failed_tests`                            |
+| `format`           | enum (optional)    | `csv` (default) or `json`. See [Response formatting](#response-formatting).        |
+| `pretty`           | boolean (optional) | Indent a JSON response with two spaces. Defaults to `false`. Has no effect on CSV. |
 
 Returns: the test title, the `project` and `file` the attachment belongs to, the attachment name, and its content as text. Binary attachments and files over 1 MB are rejected with an error. Attachment paths recorded in `results.json` that escape `workingDirectory` (via `..` or absolute paths pointing elsewhere) are refused.
 
@@ -372,18 +464,19 @@ When more than one project or spec file has a matching attachment, the tool retu
 
 Lists tests without running them. By default, each test appears once with its spec file, enclosing `describe` suites, and tags. With `"detail": "full"`, the tool returns the same inventory as `npx playwright test --list`.
 
-| Input              | Type                              | Description                                                                                                                 |
-| ------------------ | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `workingDirectory` | string (optional)                 | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`.                                                   |
-| `detail`           | enum (optional)                   | `brief` (default) or `full`. See [Response fields](#response-fields).                                                       |
-| `tag`              | string (optional)                 | Filter by tag, e.g. `@smoke`. Cannot be combined with `grep`.                                                               |
-| `project`          | string or string array (optional) | One or more Playwright project names. See [Discovery filters](#discovery-filters).                                          |
-| `spec`             | string (optional)                 | Spec file path or pattern, with an optional line and column. See [Discovery filters](#discovery-filters).                   |
-| `grep`             | string (optional)                 | Regular expression that tests must match. See [Discovery filters](#discovery-filters).                                      |
-| `grepInvert`       | string (optional)                 | Regular expression that tests must not match. See [Discovery filters](#discovery-filters).                                  |
-| `timeout`          | integer (optional)                | Positive timeout in milliseconds for test discovery. Defaults to `30000` (30 seconds).                                      |
-| `env`              | object (optional)                 | Same allowlisted child-environment map as `run_tests`. See [Environment overrides](#environment-overrides).                 |
-| `pretty`           | boolean (optional)                | Pretty-print the response with two-space indentation. Defaults to `false`. See [Response formatting](#response-formatting). |
+| Input              | Type                              | Description                                                                                                 |
+| ------------------ | --------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `workingDirectory` | string (optional)                 | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`.                                   |
+| `detail`           | enum (optional)                   | `brief` (default) or `full`. See [Response fields](#response-fields).                                       |
+| `tag`              | string (optional)                 | Filter by tag, e.g. `@smoke`. Cannot be combined with `grep`.                                               |
+| `project`          | string or string array (optional) | One or more Playwright project names. See [Discovery filters](#discovery-filters).                          |
+| `spec`             | string (optional)                 | Spec file path or pattern, with an optional line and column. See [Discovery filters](#discovery-filters).   |
+| `grep`             | string (optional)                 | Regular expression that tests must match. See [Discovery filters](#discovery-filters).                      |
+| `grepInvert`       | string (optional)                 | Regular expression that tests must not match. See [Discovery filters](#discovery-filters).                  |
+| `timeout`          | integer (optional)                | Positive timeout in milliseconds for test discovery. Defaults to `30000` (30 seconds).                      |
+| `env`              | object (optional)                 | Same allowlisted child-environment map as `run_tests`. See [Environment overrides](#environment-overrides). |
+| `format`           | enum (optional)                   | `csv` (default) or `json`. See [Response formatting](#response-formatting).                                 |
+| `pretty`           | boolean (optional)                | Indent a JSON response with two spaces. Defaults to `false`. Has no effect on CSV.                          |
 
 #### Discovery filters
 
@@ -400,7 +493,7 @@ When `detail` is `full` or any of these four filters is set, the tool returns an
 
 #### Response fields
 
-`brief` returns `count` and a `tests` array. Each entry has `title`, `file`, `suites`, and `tags`. `suites` lists the titles of the enclosing `describe` blocks, outermost first, and is empty for top-level tests. Tests that share a title, such as tests declared in a loop over `describe` blocks, are distinguished by `suites`. A test configured for several Playwright projects is listed and counted once. When a helper file declares a `describe` block, `file` names the helper, and tests that several spec files load from that block are listed as one. Use `full` to list them separately.
+In JSON, `brief` returns `count` and a `tests` array. Each entry has `title`, `file`, `suites`, and `tags`. `suites` lists the titles of the enclosing `describe` blocks, outermost first, and is empty for top-level tests. Tests that share a title, such as tests declared in a loop over `describe` blocks, are distinguished by `suites`. A test configured for several Playwright projects is listed and counted once. When a helper file declares a `describe` block, `file` names the helper, and tests that several spec files load from that block are listed as one. Use `full` to list them separately.
 
 ```json
 {
@@ -423,6 +516,7 @@ For example, this request selects one test in two projects:
 
 ```json
 {
+  "format": "json",
   "detail": "full",
   "project": ["Desktop Chrome", "Desktop Firefox"],
   "spec": "checkout.spec.ts",

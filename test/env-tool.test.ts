@@ -14,6 +14,7 @@ import {
   spawnMock,
   spawnSyncMock,
 } from './helpers/mcp.js';
+import { readCsv } from './helpers/csv.js';
 import type { TextContent } from './helpers/mcp.js';
 
 setupMcpClient();
@@ -169,7 +170,7 @@ describe('run_tests wait=false — env merge and status redaction', () => {
     const started = parseTrackedRunStatusResult(
       await allowedClient.callTool({
         name: 'run_tests',
-        arguments: { wait: false, detail: 'full', env: { ENV: 'staging' } },
+        arguments: { wait: false, detail: 'full', env: { ENV: 'staging' }, format: 'json' },
       })
     );
 
@@ -188,11 +189,19 @@ describe('run_tests wait=false — env merge and status redaction', () => {
     const status = parseTrackedRunStatusResult(
       await allowedClient.callTool({
         name: 'get_run_status',
-        arguments: { detail: 'full', runId: started.runId },
+        arguments: { detail: 'full', runId: started.runId, format: 'json' },
       })
     );
     expect(status.command).toEqual(started.command);
     expect(status).not.toHaveProperty('env');
     expect(JSON.stringify(status)).not.toContain('staging');
+
+    const csv = await allowedClient.callTool({
+      name: 'get_run_status',
+      arguments: { detail: 'full', runId: started.runId },
+    });
+    const csvText = (csv.content as TextContent[])[0].text;
+    expect(readCsv(csvText).rows[0].envKey1).toBe('ENV');
+    expect(csvText).not.toContain('staging');
   });
 });

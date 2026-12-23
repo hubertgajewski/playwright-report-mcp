@@ -547,7 +547,9 @@ describe('list_tests — via MCP client', () => {
     });
     spawnSyncMock.mockReturnValueOnce(spawnSyncResult({ stdout: reporterJson }));
 
-    const data = parseListTestsResult(await client.callTool({ name: 'list_tests', arguments: {} }));
+    const data = parseListTestsResult(
+      await client.callTool({ name: 'list_tests', arguments: { format: 'json' } })
+    );
     expect(data.count).toBe(1);
     expect(data.tests[0]).toEqual({
       title: 'home loads',
@@ -561,7 +563,7 @@ describe('list_tests — via MCP client', () => {
     spawnSyncMock.mockReturnValueOnce(spawnSyncResult({ stdout: '{"suites":[]}' }));
     const result = await client.callTool({
       name: 'list_tests',
-      arguments: { tag: '@smoke', timeout: 60_000 },
+      arguments: { tag: '@smoke', timeout: 60_000, format: 'json' },
     });
     expect(parseListTestsResult(result)).toEqual({ count: 0, tests: [] });
     expect(spawnSyncMock.mock.calls[0][2]).toMatchObject({ timeout: 60_000 });
@@ -572,7 +574,10 @@ describe('list_tests — via MCP client', () => {
 
   it('returns the full inventory when requested', async () => {
     spawnSyncMock.mockReturnValueOnce(spawnSyncResult({ stdout: loopReport(true) }));
-    const result = await client.callTool({ name: 'list_tests', arguments: { detail: 'full' } });
+    const result = await client.callTool({
+      name: 'list_tests',
+      arguments: { detail: 'full', format: 'json' },
+    });
     expect(result.isError).toBeFalsy();
     const data = JSON.parse((result.content as TextContent[])[0].text);
     expect(data).toEqual(parseFullListJson(loopReport(true)));
@@ -582,7 +587,13 @@ describe('list_tests — via MCP client', () => {
     spawnSyncMock.mockReturnValueOnce(spawnSyncResult({ stdout: loopReport(true) }));
     const result = await client.callTool({
       name: 'list_tests',
-      arguments: { project: ['chromium', 'fire*'], spec: 'donate', grep: 'opens', grepInvert: 'x' },
+      arguments: {
+        project: ['chromium', 'fire*'],
+        spec: 'donate',
+        grep: 'opens',
+        grepInvert: 'x',
+        format: 'json',
+      },
     });
     expect(JSON.parse((result.content as TextContent[])[0].text)).toEqual({
       count: 2,
@@ -651,7 +662,10 @@ describe('list_tests — via MCP client', () => {
 
   it.each([{}, { tag: '@none' }])('still returns an empty list for %j', async (args) => {
     spawnSyncMock.mockReturnValueOnce(noTestsFound());
-    const result = await client.callTool({ name: 'list_tests', arguments: args });
+    const result = await client.callTool({
+      name: 'list_tests',
+      arguments: { ...args, format: 'json' },
+    });
     expect(parseListTestsResult(result)).toEqual({ count: 0, tests: [] });
   });
 
@@ -729,7 +743,9 @@ describe('list_tests — via MCP client', () => {
 
   it('returns zero tests when the reporter JSON has no suites field', async () => {
     spawnSyncMock.mockReturnValueOnce(spawnSyncResult({ stdout: '{}' }));
-    const data = parseListTestsResult(await client.callTool({ name: 'list_tests', arguments: {} }));
+    const data = parseListTestsResult(
+      await client.callTool({ name: 'list_tests', arguments: { format: 'json' } })
+    );
     expect(data).toEqual({ count: 0, tests: [] });
   });
 });

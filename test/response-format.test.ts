@@ -18,6 +18,7 @@ import {
   writeCustomReport,
   writeDefaultReport,
 } from './helpers/mcp.js';
+import { readCsv } from './helpers/csv.js';
 import type { TextContent } from './helpers/mcp.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -109,12 +110,33 @@ describe('response formatting — every tool', () => {
   });
 
   it.each(TOOL_CASES)(
-    '%s returns compact JSON by default and with pretty false, two-space JSON with pretty true',
+    '%s returns the same CSV by default, on request, and with any pretty value',
     async (name, args, arrange) => {
       arrange();
       const omitted = await callText(name, args);
-      const compact = await callText(name, { ...args, pretty: false });
-      const pretty = await callText(name, { ...args, pretty: true });
+
+      const { header, rows } = readCsv(omitted, name === 'get_test_attachment');
+      expect(header.length).toBeGreaterThan(1);
+      expect(rows.length).toBeGreaterThan(0);
+      for (const options of [
+        { format: 'csv' },
+        { pretty: true },
+        { pretty: false },
+        { format: 'csv', pretty: true },
+      ]) {
+        expect(await callText(name, { ...args, ...options })).toBe(omitted);
+      }
+    }
+  );
+
+  it.each(TOOL_CASES)(
+    '%s returns compact JSON for format json and two-space JSON with pretty true',
+    async (name, args, arrange) => {
+      arrange();
+      const json = { ...args, format: 'json' };
+      const omitted = await callText(name, json);
+      const compact = await callText(name, { ...json, pretty: false });
+      const pretty = await callText(name, { ...json, pretty: true });
 
       const parsed: unknown = JSON.parse(omitted);
       expect(omitted).toBe(JSON.stringify(parsed));
@@ -125,9 +147,9 @@ describe('response formatting — every tool', () => {
     }
   );
 
-  it('preserves whitespace inside string values in both formats', async () => {
+  it('preserves whitespace inside string values in compact and pretty JSON', async () => {
     for (const pretty of [false, true]) {
-      const failed = JSON.parse(await callText('get_failed_tests', { pretty }));
+      const failed = JSON.parse(await callText('get_failed_tests', { format: 'json', pretty }));
       expect(failed.tests[0].title).toBe(SPACED_TITLE);
       expect(failed.tests[0].failures[0].error).toBe(SPACED_TEXT);
 
@@ -135,6 +157,7 @@ describe('response formatting — every tool', () => {
         await callText('get_test_attachment', {
           testTitle: SPACED_TITLE,
           attachmentName: 'spaced',
+          format: 'json',
           pretty,
         })
       );
@@ -143,25 +166,35 @@ describe('response formatting — every tool', () => {
   });
 
   it.each(TOOL_CASES)(
-    '%s rejects a non-boolean pretty before running anything',
+    '%s rejects invalid format and pretty values before running anything',
     async (name, args) => {
       resetSpawnState();
       spawnSyncMock.mockClear();
-      for (const pretty of ['yes', 1, null]) {
-        const result = await client.callTool({ name, arguments: { ...args, pretty } });
+      const invalid = [
+        ...['xml', 'CSV', '', 1, true, null, ['csv']].map((format) => ({ format })),
+        ...['yes', 1, null].flatMap((pretty) => [{ pretty }, { pretty, format: 'json' }]),
+      ];
+      for (const options of invalid) {
+        const result = await client.callTool({ name, arguments: { ...args, ...options } });
         expect(result.isError).toBe(true);
-        expect((result.content as TextContent[])[0].text).toMatch(/pretty/);
+        expect((result.content as TextContent[])[0].text).toContain(Object.keys(options)[0]);
       }
       expect(spawnSyncMock).not.toHaveBeenCalled();
       expect(spawnMock).not.toHaveBeenCalled();
     }
   );
 
-  it('keeps existing error responses unchanged when pretty is supplied', async () => {
-    for (const pretty of [false, true]) {
+  it('keeps existing error responses unchanged for every format and pretty value', async () => {
+    for (const options of [
+      {},
+      ...['csv', 'json'].flatMap((format) => [
+        { format, pretty: false },
+        { format, pretty: true },
+      ]),
+    ]) {
       const unknownRun = await client.callTool({
         name: 'get_run_status',
-        arguments: { runId: 'run-missing', pretty },
+        arguments: { runId: 'run-missing', ...options },
       });
       expect(unknownRun.isError).toBe(true);
       expect((unknownRun.content as TextContent[])[0].text).toBe(
@@ -170,11 +203,25 @@ describe('response formatting — every tool', () => {
 
       const missingTest = await client.callTool({
         name: 'get_test_attachment',
-        arguments: { testTitle: 'nope', attachmentName: 'spaced', pretty },
+        arguments: { testTitle: 'nope', attachmentName: 'spaced', ...options },
       });
       expect(missingTest.isError).toBe(true);
       expect((missingTest.content as TextContent[])[0].text).toBe(
         'ERROR: Test not found in last report: "nope"'
+      );
+
+      spawnSyncMock.mockReturnValueOnce(spawnSyncResult({ error: new Error('ENOENT') }));
+      const failedRun = await client.callTool({ name: 'run_tests', arguments: options });
+      expect(failedRun.isError).toBe(true);
+      expect((failedRun.content as TextContent[])[0].text).toBe(
+        'ERROR: Failed to spawn Playwright: ENOENT'
+      );
+
+      spawnSyncMock.mockReturnValueOnce(spawnSyncResult({ stdout: 'not json', stderr: 'why' }));
+      const failedList = await client.callTool({ name: 'list_tests', arguments: options });
+      expect(failedList.isError).toBe(true);
+      expect((failedList.content as TextContent[])[0].text).toBe(
+        'ERROR: Failed to parse Playwright --list JSON output: Playwright --list output contained no JSON test report.\nstderr: why'
       );
     }
   });
@@ -193,7 +240,7 @@ describe('response formatting — background run_tests', () => {
     const run = mockNextSpawn(createSpawnControl());
     const result = await client.callTool({
       name: 'run_tests',
-      arguments: { wait: false, ...args },
+      arguments: { wait: false, format: 'json', ...args },
     });
     const text = (result.content as TextContent[])[0].text;
     const data =
@@ -229,8 +276,15 @@ describe('response formatting — background run_tests', () => {
 
   it('formats a get_run_status poll of the same run identically apart from whitespace', async () => {
     const started = await launch({});
-    const compact = await callText('get_run_status', { runId: started.data.runId });
-    const pretty = await callText('get_run_status', { runId: started.data.runId, pretty: true });
+    const compact = await callText('get_run_status', {
+      runId: started.data.runId,
+      format: 'json',
+    });
+    const pretty = await callText('get_run_status', {
+      runId: started.data.runId,
+      format: 'json',
+      pretty: true,
+    });
 
     const parsed: unknown = JSON.parse(compact);
     expect(compact).toBe(JSON.stringify(parsed));

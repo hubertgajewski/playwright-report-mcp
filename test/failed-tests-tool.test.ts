@@ -24,7 +24,7 @@ describe('get_failed_tests', () => {
 
   beforeAll(async () => {
     data = parseFailedTestsResult(
-      await client.callTool({ name: 'get_failed_tests', arguments: {} })
+      await client.callTool({ name: 'get_failed_tests', arguments: { format: 'json' } })
     );
   });
 
@@ -42,14 +42,20 @@ describe('get_failed_tests', () => {
     expect(data.tests[0].failures[0]).toMatchObject({ project: 'Chromium', status: 'failed' });
     expect(data.tests[0].failures[0].attachments).toEqual([{ name: 'diagnosis' }]);
     const brief = parseFailedTestsResult(
-      await client.callTool({ name: 'get_failed_tests', arguments: { detail: 'brief' } })
+      await client.callTool({
+        name: 'get_failed_tests',
+        arguments: { detail: 'brief', format: 'json' },
+      })
     );
     expect(brief).toEqual(data);
   });
 
   it('returns the original attachment path in full mode', async () => {
     const full = parseFullFailedTestsResult(
-      await client.callTool({ name: 'get_failed_tests', arguments: { detail: 'full' } })
+      await client.callTool({
+        name: 'get_failed_tests',
+        arguments: { detail: 'full', format: 'json' },
+      })
     );
     const { name, path } = suites[0].specs[1].tests[0].results[0].attachments[0];
     expect(full.tests[0].failures[0].attachments).toEqual([{ name, path }]);
@@ -111,7 +117,10 @@ describe.each(['brief', 'full'] as const)('get_failed_tests — %s detail', (det
   afterEach(() => writeDefaultReport());
 
   async function getFailures(): Promise<FailedTestsResult | FullFailedTestsResult> {
-    const result = await client.callTool({ name: 'get_failed_tests', arguments: { detail } });
+    const result = await client.callTool({
+      name: 'get_failed_tests',
+      arguments: { detail, format: 'json' },
+    });
     return detail === 'brief' ? parseFailedTestsResult(result) : parseFullFailedTestsResult(result);
   }
 
