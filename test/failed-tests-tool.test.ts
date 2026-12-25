@@ -14,7 +14,6 @@ import {
   writeReportWithRetriedErrors,
 } from './helpers/mcp.js';
 import type { FailedTestsResult, FullFailedTestsResult, TextContent } from './helpers/mcp.js';
-import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 setupMcpClient();
@@ -137,15 +136,13 @@ describe.each(['brief', 'full'] as const)('get_failed_tests — %s detail', (det
     expect(await getFailures()).toEqual({ failedCount: 0, tests: [] });
   });
 
-  it.each(['message', 'value'])('preserves diagnostic text in error.%s', async (field) => {
+  it.each(['message', 'value'])('strips only ANSI codes from error.%s', async (field) => {
     const formatted =
       'Expected: \x1b[32m42\x1b[39m\nReceived: \x1b[31m0\x1b[0m\n    at tests/x.spec.ts:3:9';
     writeReportWithFinalError({ [field]: formatted });
     const data = await getFailures();
     expect(data.tests[0].failures[0]).toMatchObject(
-      expectedError(
-        detail === 'full' ? formatted : 'Expected: 42\nReceived: 0\n    at tests/x.spec.ts:3:9'
-      )
+      expectedError('Expected: 42\nReceived: 0\n    at tests/x.spec.ts:3:9')
     );
   });
 
@@ -215,11 +212,11 @@ describe.each(['brief', 'full'] as const)('get_failed_tests — %s detail', (det
 
   it.each(MULTI_ERROR_CASES)(
     'reports the error representation for $name',
-    async ({ error, errors }) => {
+    async ({ error, errors, plainError, plainErrors }) => {
       writeReportWithFinalErrors(error, errors);
       const failure = (await getFailures()).tests[0].failures[0];
       expect(failure).toMatchObject(
-        detail === 'full' ? { errors } : { error: stripVTControlCharacters(error) }
+        detail === 'full' ? { errors: plainErrors } : { error: plainError }
       );
     }
   );

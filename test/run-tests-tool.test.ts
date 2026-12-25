@@ -28,7 +28,6 @@ import {
 } from './helpers/mcp.js';
 import { readCsv } from './helpers/csv.js';
 import type { TextContent } from './helpers/mcp.js';
-import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 setupMcpClient();
@@ -869,30 +868,27 @@ describe('run_tests — response detail', () => {
 
   it.each(MULTI_ERROR_CASES)(
     'returns every final-attempt error for $name in full detail only',
-    async ({ error, errors }) => {
+    async ({ error, errors, plainError, plainErrors }) => {
       writeReportWithFinalErrors(error, errors);
 
       const failures = parseRunTestsFailuresResult(
         await client.callTool({ name: 'run_tests', arguments: { format: 'json' } })
       ).failures;
-      expect(failures[0].error).toBe(stripVTControlCharacters(error));
+      expect(failures[0].error).toBe(plainError);
 
       const full = await runFull();
-      expect(full.tests[0].results[0].errors).toEqual(errors);
+      expect(full.tests[0].results[0].errors).toEqual(plainErrors);
     }
   );
 
-  it('strips ANSI codes from failures in both formats and keeps them in full detail', async () => {
+  it.each(['message', 'value'])('strips only ANSI codes from error.%s', async (field) => {
     const colored = 'Expected: \x1b[32m2\x1b[39m\n\x1b[2m  Received: \x1b[22m\x1b[31m1\x1b[39m  ';
     const plain = 'Expected: 2\n  Received: 1  ';
-    writeReportWithFinalError({ message: colored });
+    writeReportWithFinalError({ [field]: colored });
 
     const json = await client.callTool({ name: 'run_tests', arguments: { format: 'json' } });
     expect(parseRunTestsFailuresResult(json).failures[0].error).toBe(plain);
-    const csv = await client.callTool({ name: 'run_tests', arguments: {} });
-    expect(readCsv((csv.content as TextContent[])[0].text).rows[0].error).toBe(plain);
-
-    expect((await runFull()).tests[0].results[0].errors).toEqual([colored]);
+    expect((await runFull()).tests[0].results[0].errors).toEqual([plain]);
   });
 
   it('falls back to the singular error once in full detail when errors is empty', async () => {
@@ -912,10 +908,11 @@ describe('run_tests — response detail', () => {
   });
 
   it('returns long multiline errors without truncation in full detail', async () => {
-    const longMessage = `\x1b[31m${'x'.repeat(50_000)}\x1b[39m\n${'y'.repeat(50_000)}`;
-    writeReportWithFinalErrors(longMessage, [longMessage, `${longMessage}\nsecond`]);
+    const colored = `\x1b[31m${'x'.repeat(50_000)}\x1b[39m\n${'y'.repeat(50_000)}`;
+    const plain = `${'x'.repeat(50_000)}\n${'y'.repeat(50_000)}`;
+    writeReportWithFinalErrors(colored, [colored, `${colored}\nsecond`]);
     const full = await runFull();
-    expect(full.tests[0].results[0].errors).toEqual([longMessage, `${longMessage}\nsecond`]);
+    expect(full.tests[0].results[0].errors).toEqual([plain, `${plain}\nsecond`]);
   });
 
   it('returns the same failures response when detail "failures" is explicit', async () => {

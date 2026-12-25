@@ -201,14 +201,20 @@ export const FINAL_ERROR_CASES = [
 /**
  * Final attempts that record several errors. Playwright's JSON reporter keeps
  * the first as `error` and lists all of them, with code frames, in `errors`.
+ * `plainError` and `plainErrors` are the same texts without ANSI codes.
  */
 export const MULTI_ERROR_CASES = [
   {
     name: 'a timeout followed by a locator error',
     error: 'Test timeout of 30000ms exceeded.',
+    plainError: 'Test timeout of 30000ms exceeded.',
     errors: [
       'Test timeout of 30000ms exceeded.',
       "Error: locator.click: Test timeout of 30000ms exceeded.\nCall log:\n\x1b[2m  - waiting for getByRole('button', { name: 'Reset editor settings' })\x1b[22m\n\n  4 | test('resets', async ({ page }) => {\n> 5 |   await page.getByRole('button', { name: 'Reset editor settings' }).click();\n    |                                                                     ^\n    at tests/editor.spec.ts:5:69",
+    ],
+    plainErrors: [
+      'Test timeout of 30000ms exceeded.',
+      "Error: locator.click: Test timeout of 30000ms exceeded.\nCall log:\n  - waiting for getByRole('button', { name: 'Reset editor settings' })\n\n  4 | test('resets', async ({ page }) => {\n> 5 |   await page.getByRole('button', { name: 'Reset editor settings' }).click();\n    |                                                                     ^\n    at tests/editor.spec.ts:5:69",
     ],
   },
   {
@@ -218,6 +224,11 @@ export const MULTI_ERROR_CASES = [
     errors: [
       "Error: first check\n\n\x1b[2mexpect(\x1b[22m\x1b[31mreceived\x1b[39m\x1b[2m).\x1b[22mtoBe\x1b[2m(\x1b[22m\x1b[32mexpected\x1b[39m\x1b[2m)\x1b[22m\n\nExpected: \x1b[32m2\x1b[39m\nReceived: \x1b[31m1\x1b[39m\n\n> 3 |   expect.soft(1, 'first check').toBe(2);\n    |                                 ^\n    at tests/soft.spec.js:3:33",
       "Error: second check\n\n\x1b[2mexpect(\x1b[22m\x1b[31mreceived\x1b[39m\x1b[2m).\x1b[22mtoBe\x1b[2m(\x1b[22m\x1b[32mexpected\x1b[39m\x1b[2m)\x1b[22m\n\nExpected: \x1b[32m3\x1b[39m\nReceived: \x1b[31m2\x1b[39m\n\n> 4 |   expect.soft(2, 'second check').toBe(3);\n    |                                  ^\n    at tests/soft.spec.js:4:34",
+    ],
+    plainError: 'Error: first check\n\nexpect(received).toBe(expected)\n\nExpected: 2\nReceived: 1',
+    plainErrors: [
+      "Error: first check\n\nexpect(received).toBe(expected)\n\nExpected: 2\nReceived: 1\n\n> 3 |   expect.soft(1, 'first check').toBe(2);\n    |                                 ^\n    at tests/soft.spec.js:3:33",
+      "Error: second check\n\nexpect(received).toBe(expected)\n\nExpected: 3\nReceived: 2\n\n> 4 |   expect.soft(2, 'second check').toBe(3);\n    |                                  ^\n    at tests/soft.spec.js:4:34",
     ],
   },
 ] as const;
