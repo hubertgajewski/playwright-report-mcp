@@ -352,6 +352,32 @@ describe('CSV responses carry the same data as JSON', () => {
       }
     });
 
+    it('groups', async () => {
+      const { header, rows, json } = await both('get_failed_tests', { detail: 'groups' });
+      expect(header).toEqual([
+        ...['failedCount', 'groupId', 'count', 'project', 'status'],
+        ...['error', 'distinctErrors', 'exampleId'],
+      ]);
+      expectFirstRowOnly(rows, ['failedCount']);
+      expect({
+        failedCount: number(rows[0].failedCount),
+        groups: rows.map(({ failedCount: _, count, distinctErrors, ...group }) => ({
+          ...group,
+          count: number(count),
+          distinctErrors: number(distinctErrors),
+        })),
+      }).toEqual(json);
+      expect(json.groups[0]).toMatchObject({ project: 'Chromium', error: TRICKY_ERROR });
+    });
+
+    it('groups without failures', async () => {
+      writeCustomReport(HEALTHY);
+      const { header, rows, json } = await both('get_failed_tests', { detail: 'groups' });
+      expect(header).toEqual(['failedCount']);
+      expect(rows).toEqual([{ failedCount: '0' }]);
+      expect(json).toEqual({ failedCount: 0, groups: [] });
+    });
+
     it('omits testIndex when title and file identify every test', async () => {
       const suite = REPORT.suites[0];
       writeCustomReport({ ...REPORT, suites: [{ ...suite, specs: suite.specs.slice(1, 3) }] });

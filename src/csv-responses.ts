@@ -1,4 +1,5 @@
 import { indexedColumns, toCsv, type Cell, type Column } from './csv.js';
+import type { groupFailures } from './failure-groups.js';
 import type {
   parseFullListJson,
   ListedTest,
@@ -27,6 +28,11 @@ export interface FailedTestsResponse {
       attachments: Array<{ name: string; path?: string }>;
     }>;
   }>;
+}
+
+export interface FailureGroupsResponse {
+  failedCount: number;
+  groups: ReturnType<typeof groupFailures>;
 }
 
 export interface AttachmentResponse {
@@ -188,6 +194,22 @@ export function failedTestsCsv({ failedCount, tests }: FailedTestsResponse): str
       }),
     ],
     rows
+  );
+}
+
+export function failureGroupsCsv({ failedCount, groups }: FailureGroupsResponse): string {
+  return toCsv(
+    [
+      shared('failedCount', failedCount),
+      { name: 'groupId', value: (row) => row.groupId },
+      { name: 'count', value: (row) => row.count },
+      { name: 'project', value: (row) => row.project },
+      { name: 'status', value: (row) => row.status },
+      { name: 'error', value: (row) => row.error },
+      { name: 'distinctErrors', value: (row) => row.distinctErrors },
+      { name: 'exampleId', value: (row) => row.exampleId },
+    ],
+    orBlankRow(groups)
   );
 }
 

@@ -21,6 +21,7 @@ import { homedir } from 'os';
 import { join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import pkg from '../package.json' with { type: 'json' };
+import type { FailedTestsResponse, FailureGroupsResponse } from '../src/csv-responses.js';
 import { readCsv } from './helpers/csv.js';
 import type { FailedTestsResult, FullFailedTestsResult } from './helpers/mcp.js';
 
@@ -468,10 +469,14 @@ describe.skipIf(SKIP)('MCP server e2e — fixture Playwright project', () => {
       });
     });
 
-    async function getFailingAttachment(args: { detail?: 'full'; pretty?: boolean }) {
-      const data: FailedTestsResult | FullFailedTestsResult = parseResult(
+    async function getFailed(args: Record<string, unknown>) {
+      return parseResult(
         await client.callTool({ name: 'get_failed_tests', arguments: { ...args, format: 'json' } })
       );
+    }
+
+    async function getFailingAttachment(args: { detail?: 'full'; pretty?: boolean }) {
+      const data: FailedTestsResult | FullFailedTestsResult = await getFailed(args);
       expect(data.failedCount).toBeGreaterThan(0);
       const failing = data.tests.find((t) => t.title === 'deliberately fails with attachment');
       assert.isDefined(failing);
@@ -486,14 +491,7 @@ describe.skipIf(SKIP)('MCP server e2e — fixture Playwright project', () => {
     });
 
     it('returns full details for one failure selected by its listed ID', async () => {
-      const getFailed = async (args: Record<string, unknown>) =>
-        parseResult(
-          await client.callTool({
-            name: 'get_failed_tests',
-            arguments: { ...args, format: 'json' },
-          })
-        ) as { tests: Array<{ title: string; failures: Array<{ id: string }> }> };
-      const listed = await getFailed({ includeIds: true });
+      const listed: FailedTestsResponse = await getFailed({ includeIds: true });
       const failing = listed.tests.find((t) => t.title === 'deliberately fails with attachment');
       assert.isDefined(failing);
       const [{ id }] = failing.failures;
@@ -504,6 +502,16 @@ describe.skipIf(SKIP)('MCP server e2e — fixture Playwright project', () => {
         title: failing.title,
         failures: [{ id, errors: [expect.any(String)] }],
       });
+    });
+
+    it('groups failures and selects the example of a group', async () => {
+      const { groups }: FailureGroupsResponse = await getFailed({ detail: 'groups' });
+      const group = groups.find(({ error }) => error?.includes('expect(received).toBe(expected)'));
+      assert.isDefined(group);
+      expect(group.count).toBeGreaterThan(0);
+
+      const { tests } = await getFailed({ detail: 'full', failureId: group.exampleId });
+      expect(tests).toMatchObject([{ failures: [{ id: group.exampleId }] }]);
     });
 
     it('retrieves a text attachment by title and name from the default get_failed_tests response', async () => {
