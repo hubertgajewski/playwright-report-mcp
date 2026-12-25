@@ -485,6 +485,27 @@ describe.skipIf(SKIP)('MCP server e2e — fixture Playwright project', () => {
       expect(attachment.path).toBeTruthy();
     });
 
+    it('returns full details for one failure selected by its listed ID', async () => {
+      const getFailed = async (args: Record<string, unknown>) =>
+        parseResult(
+          await client.callTool({
+            name: 'get_failed_tests',
+            arguments: { ...args, format: 'json' },
+          })
+        ) as { tests: Array<{ title: string; failures: Array<{ id: string }> }> };
+      const listed = await getFailed({ includeIds: true });
+      const failing = listed.tests.find((t) => t.title === 'deliberately fails with attachment');
+      assert.isDefined(failing);
+      const [{ id }] = failing.failures;
+
+      const { tests } = await getFailed({ detail: 'full', failureId: id });
+      expect(tests).toHaveLength(1);
+      expect(tests[0]).toMatchObject({
+        title: failing.title,
+        failures: [{ id, errors: [expect.any(String)] }],
+      });
+    });
+
     it('retrieves a text attachment by title and name from the default get_failed_tests response', async () => {
       const { testTitle, attachment } = await getFailingAttachment({});
       expect(attachment).toEqual({ name: 'error-details' });

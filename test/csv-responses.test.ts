@@ -193,6 +193,7 @@ function readFailedTests(rows: CsvRow[], detail: 'brief' | 'full') {
       title: group[0].title,
       file: group[0].file,
       failures: group.map((row) => ({
+        ...((row.id ?? null) === null ? {} : { id: row.id }),
         project: row.project,
         status: row.status,
         ...(detail === 'full' ? { errors: list(row, 'error') } : { error: row.error ?? null }),
@@ -335,6 +336,20 @@ describe('CSV responses carry the same data as JSON', () => {
           ? ['attachment1', 'attachmentPath1', 'attachment2', 'attachmentPath2']
           : []),
       ]);
+    });
+
+    it.each(['brief', 'full'] as const)('%s with IDs, and for one ID', async (detail) => {
+      const listed = await both('get_failed_tests', { detail, includeIds: true });
+      expect(listed.header.slice(0, 4)).toEqual(['failedCount', 'id', 'testIndex', 'title']);
+      expect(readFailedTests(listed.rows, detail)).toEqual(listed.json);
+      expect(new Set(listed.rows.map((row) => row.id)).size).toBe(6);
+
+      for (const { id } of listed.rows) {
+        const one = await both('get_failed_tests', { detail, failureId: id });
+        expect(one.rows).toHaveLength(1);
+        expect(one.rows[0]).toMatchObject({ failedCount: '3', id });
+        expect(readFailedTests(one.rows, detail)).toEqual(one.json);
+      }
     });
 
     it('omits testIndex when title and file identify every test', async () => {

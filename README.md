@@ -194,8 +194,8 @@ Lists become numbered columns, as many as the longest list in the response needs
 | `run_tests` `full`                                   | test and project          | `summary` columns, `title`, `file`, `ok`, `project`, `status`, `duration`, `error1`…                                                                                                                                  |
 | `get_run_status`, background `run_tests`: `progress` | run                       | `runId`, `state`, `elapsedMs`, `current`, `total`, `exitCode`, `signal`, `error`, `expected`, `unexpected`, `flaky`, `skipped`, `runDuration`                                                                         |
 | `get_run_status`, background `run_tests`: `full`     | run                       | `progress` columns, `tracking`, `pid`, `startedAt`, `completedAt`, `timeoutMs`, `executable`, `arg1`…, `cwd`, `envKey1`…, `resultsPath`, `resultsExists`, `resultsMtimeMs`, `resultsSize`, `resultsUpdatedAfterStart` |
-| `get_failed_tests` `brief`                           | affected test and project | `failedCount`, `title`, `file`, `project`, `status`, `error`, `attachment1`…                                                                                                                                          |
-| `get_failed_tests` `full`                            | affected test and project | `failedCount`, `title`, `file`, `project`, `status`, `error1`…, `attachment1`, `attachmentPath1`…                                                                                                                     |
+| `get_failed_tests` `brief`                           | affected test and project | `failedCount`, `id`, `title`, `file`, `project`, `status`, `error`, `attachment1`…                                                                                                                                    |
+| `get_failed_tests` `full`                            | affected test and project | `failedCount`, `id`, `title`, `file`, `project`, `status`, `error1`…, `attachment1`, `attachmentPath1`…                                                                                                               |
 | `get_test_attachment`                                | attachment                | `testTitle`, `project`, `file`, `attachmentName`, `content`                                                                                                                                                           |
 | `list_tests` `brief`                                 | test                      | `count`, `title`, `file`, `suite1`…, `tag1`…                                                                                                                                                                          |
 | `list_tests` `full`                                  | test and project          | `count`, `logicalTestCount`, `fileCount`, `project`, `file`, `line`, `column`, `specFile`, `title`, `suite1`…, `tag1`…                                                                                                |
@@ -204,6 +204,7 @@ Lists become numbered columns, as many as the longest list in the response needs
 - `exitCode`, the stats, `failedCount`, `count`, `logicalTestCount`, and `fileCount` describe the whole response. They are filled on the first row only and empty on the rows after it. When nothing matches, the response has only these columns and one row.
 - In `run_tests` `failures`, a flaky test has the status `flaky` and a `retries` count.
 - `get_failed_tests` and `run_tests` `full` add a `testIndex` column before `title` when different tests share a title and file. Rows with the same index are the same test in different projects.
+- `get_failed_tests` has an `id` column only with `includeIds` or `failureId`. See [Selecting one failure](#selecting-one-failure).
 
 `get_failed_tests` in two projects, with a multiline error:
 
@@ -437,10 +438,56 @@ Reads failed tests from the existing `results.json` without re-running tests.
 | ------------------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `workingDirectory` | string (optional)  | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`.                                                                                             |
 | `detail`           | enum (optional)    | `brief` (default) returns the first error and omits attachment paths. `full` returns every error in `errors` and includes available paths. Errors have no ANSI codes. |
+| `includeIds`       | boolean (optional) | Add an `id` to each failure. Defaults to `false`.                                                                                                                     |
+| `failureId`        | string (optional)  | Return only the failure with this `id`. See [Selecting one failure](#selecting-one-failure).                                                                          |
 | `format`           | enum (optional)    | `csv` (default) or `json`. See [Response formatting](#response-formatting).                                                                                           |
 | `pretty`           | boolean (optional) | Indent a JSON response with two spaces. Defaults to `false`. Has no effect on CSV.                                                                                    |
 
 Returns specs with unexpected outcomes. `failedCount` counts specs, not projects or retry attempts. Each spec lists only projects whose Playwright outcome is `unexpected`, including unexpected passes; expected failures, skipped tests, and flaky retries are excluded. The status is the final attempt status, or `unknown` when there are no attempts. As with `run_tests`, the brief `error` falls back to the thrown value when a test throws something that is not an `Error`, and is `null` when there is neither. Full detail returns `errors` instead (see [Full-detail errors](#full-detail-errors)).
+
+#### Selecting one failure
+
+When a report has many failures, list them in `brief` detail with `"includeIds": true`, then request full details for one of them.
+
+1. `{ "includeIds": true }` adds an `id` to every failure:
+
+   ```csv
+   failedCount,id,title,file,project,status,error,attachment1
+   2,F1-3fa9c1d2,Login test,login.spec.ts,chromium,failed,"Expected: ""ok""\nReceived: ""denied""",screenshot
+   ,F2-3fa9c1d2,Login test,login.spec.ts,firefox,failed,Invalid credentials,screenshot
+   ,F3-3fa9c1d2,Cart test,cart.spec.ts,chromium,timedOut,Timeout exceeded,screenshot
+   ```
+
+2. `{ "failureId": "F3-3fa9c1d2", "detail": "full", "format": "json", "pretty": true }` returns only that failure:
+
+   ```json
+   {
+     "failedCount": 2,
+     "tests": [
+       {
+         "title": "Cart test",
+         "file": "cart.spec.ts",
+         "failures": [
+           {
+             "id": "F3-3fa9c1d2",
+             "project": "chromium",
+             "status": "timedOut",
+             "errors": ["Timeout exceeded", "Error: locator.click: Timeout exceeded"],
+             "attachments": [{ "name": "screenshot", "path": "/workspace/test-results/cart.png" }]
+           }
+         ]
+       }
+     ]
+   }
+   ```
+
+- Each `id` stands for one test in one project, so it is unique even when tests share a title, file, or project. Pass it exactly as returned.
+- IDs are the same in CSV and JSON and at both detail levels, for as long as the content of `results.json` stays the same. After another run, an old ID returns an error, even if the same test failed again.
+- An unknown ID also returns an error. The tool never falls back to the full list.
+- `failedCount` still counts every failed spec in the report, not just the selected one.
+- `failureId` works with either `detail` and always returns the `id`.
+
+In a report with 258 failures, full details took 75,750 tokens for all failures and about 320 for one. The `brief` list took 18,058 tokens, or 19,865 with IDs (CSV, `o200k_base`, response text only).
 
 ### `get_test_attachment`
 
@@ -753,6 +800,10 @@ The `--list` output format may have changed in your version of Playwright. Open 
 **`Attachment "..." is binary and cannot be returned as text`**
 
 `screenshot` and `video` attachments are binary files. Call `get_failed_tests` with `"detail": "full"` to get their paths and open them directly if needed.
+
+**`Unknown failureId` or `failureId "..." belongs to a different report`**
+
+The ID does not match a failure in the current `results.json`, or the file has changed since the ID was listed. Call `get_failed_tests` with `"includeIds": true` to get current IDs.
 
 **`Attachment "..." for test "..." is ambiguous`**
 

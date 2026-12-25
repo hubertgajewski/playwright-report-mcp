@@ -19,6 +19,7 @@ export interface FailedTestsResponse {
     title: string;
     file: string;
     failures: Array<{
+      id?: string;
       project: string;
       status: string;
       error?: string | null;
@@ -173,6 +174,7 @@ export function failedTestsCsv({ failedCount, tests }: FailedTestsResponse): str
   return toCsv(
     [
       shared('failedCount', failedCount),
+      { name: 'id', value: (row) => row.item?.id },
       ...testIndex,
       { name: 'title', value: (row) => row.test?.title },
       { name: 'file', value: (row) => row.test?.file },
