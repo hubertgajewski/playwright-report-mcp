@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { readFileSync, statSync } from 'fs';
 import { join } from 'path';
 import { stripVTControlCharacters } from 'node:util';
@@ -148,7 +149,7 @@ export interface ResultsPathConfig {
 }
 
 export type ReadLastReportResult =
-  | { ok: true; report: PwReport }
+  | { ok: true; report: PwReport; reportId: string }
   | { ok: false; reason: 'missing'; path: string }
   | { ok: false; reason: 'invalid'; path: string; error: string };
 
@@ -169,6 +170,11 @@ function isMissingFileError(e: unknown): boolean {
   return typeof code === 'string' && code === 'ENOENT';
 }
 
+/** Identifies a saved report by its content, so any rerun changes it but a copy does not. */
+function reportIdFor(text: string): string {
+  return createHash('sha256').update(text).digest('hex').slice(0, 8);
+}
+
 export function readLastReportResult(config: ResultsPathConfig, dir: string): ReadLastReportResult {
   const path = resultsFileFor(config, dir);
   let text: string;
@@ -181,7 +187,7 @@ export function readLastReportResult(config: ResultsPathConfig, dir: string): Re
 
   try {
     const parsed: unknown = JSON.parse(text);
-    return { ok: true, report: ReportSchema.parse(parsed) };
+    return { ok: true, report: ReportSchema.parse(parsed), reportId: reportIdFor(text) };
   } catch (e) {
     return { ok: false, reason: 'invalid', path, error: errorMessage(e) };
   }
@@ -257,6 +263,32 @@ export function resultErrorTexts(result: PwResult | undefined): string[] {
   if (messages.length > 0) return messages;
   const error = resultErrorText(result);
   return error === null ? [] : [error];
+}
+
+/**
+ * Every spec with an unexpected outcome, in report order, with the final attempt
+ * of each affected project. An `id` numbers the outcome within the whole report
+ * and names the report, so it does not depend on which failures are returned.
+ */
+export function collectFailedSpecs(report: PwReport, reportId: string) {
+  let count = 0;
+  return collectSpecs(report.suites).flatMap(({ spec, file }) => {
+    // The per-project outcome distinguishes expected failures and unexpected passes.
+    const failures = spec.tests
+      .filter((test) => test.status === 'unexpected')
+      .map((test) => ({
+        id: `F${++count}-${reportId}`,
+        project: test.projectName,
+        last: test.results.at(-1),
+      }));
+    return failures.length === 0 ? [] : [{ title: spec.title, file, failures }];
+  });
+}
+
+/** Whether `id` has the form of a failure ID but names a report other than `reportId`. */
+export function isStaleFailureId(id: string, reportId: string): boolean {
+  const match = /^F[1-9]\d*-([0-9a-f]{8})$/.exec(id);
+  return match !== null && match[1] !== reportId;
 }
 
 export function summarizeReport(report: PwReport, exitCode: number) {

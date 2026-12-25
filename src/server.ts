@@ -20,7 +20,9 @@ import { loadPackageMeta, type PackageMeta } from './package-meta.js';
 import { resolveContainedRealPath, resolveWorkingDir } from './path-policy.js';
 import {
   buildListTestsCmd,
+  collectFailedSpecs,
   collectSpecs,
+  isStaleFailureId,
   listErrorTexts,
   parseFullListJson,
   parseListJson,
@@ -150,7 +152,8 @@ function checkAttachment(
 
 type ToolResult = ReturnType<typeof ok> | ReturnType<typeof err>;
 
-type ReportOrError = { ok: true; report: PwReport } | { ok: false; response: ToolResult };
+type ReportOrError =
+  { ok: true; report: PwReport; reportId: string } | { ok: false; response: ToolResult };
 
 type ResolvedSpecArgument = { ok: true; arg: string } | { ok: false; response: ToolResult };
 
@@ -269,7 +272,7 @@ function readReportOrError(
   messages: { missing: string; invalid: (error: string, path: string) => string }
 ): ReportOrError {
   const report = readLastReportResult(config, dir);
-  if (report.ok) return { ok: true, report: report.report };
+  if (report.ok) return report;
 
   switch (report.reason) {
     case 'missing':
@@ -514,7 +517,7 @@ export function createServer(options: CreateServerOptions = {}) {
     'get_failed_tests',
     {
       description:
-        'Return tests with an unexpected outcome in the last run, including unexpected passes of test.fail() tests, with the affected projects, error messages, and attachment names. Expected failures, skipped tests, and tests that pass on retry are omitted.',
+        'Return tests with an unexpected outcome in the last run, including unexpected passes of test.fail() tests, with the affected projects, error messages, and attachment names. Expected failures, skipped tests, and tests that pass on retry are omitted. To investigate one failure of many, list them with includeIds, then pass its id as failureId with detail "full".',
       inputSchema: z.object({
         workingDirectory: workingDirectoryField,
         detail: z
@@ -523,36 +526,63 @@ export function createServer(options: CreateServerOptions = {}) {
           .describe(
             '"brief" (default) returns the first error and attachment names. "full" returns every final-attempt error, plus available attachment paths. Errors are plain text without ANSI codes.'
           ),
+        includeIds: z
+          .boolean()
+          .default(false)
+          .describe(
+            'Add an id to each failure, one per test and project. IDs are valid until results.json changes.'
+          ),
+        failureId: z
+          .string()
+          .optional()
+          .describe(
+            'Return only the failure with this id, from a response with includeIds. failedCount still covers the whole report.'
+          ),
         ...formatFields,
       }),
     },
-    async ({ workingDirectory, detail, format, pretty }) => {
+    async ({ workingDirectory, detail, includeIds, failureId, format, pretty }) => {
       return withWorkingDir(config, workingDirectory, (wd) => {
         const report = readReportOrError(config, wd.dir, LAST_REPORT_MESSAGES);
         if (!report.ok) return report.response;
 
-        const failed = collectSpecs(report.report.suites).flatMap(({ spec, file }) => {
-          // The per-project outcome distinguishes expected failures and unexpected passes.
-          const failures = spec.tests
-            .filter((test) => test.status === 'unexpected')
-            .map((test) => {
-              const last = test.results.at(-1);
-              return {
-                project: test.projectName,
-                status: last?.status ?? 'unknown',
-                // Full detail lists every error; brief keeps only the first.
-                ...(detail === 'full'
-                  ? { errors: resultErrorTexts(last) }
-                  : { error: resultErrorText(last) }),
-                attachments: (last?.attachments ?? []).map(({ name, path }) =>
-                  detail === 'full' ? { name, path } : { name }
-                ),
-              };
-            });
-          return failures.length === 0 ? [] : [{ title: spec.title, file, failures }];
-        });
+        const { reportId } = report;
+        const failed = collectFailedSpecs(report.report, reportId);
+        const selected =
+          failureId === undefined
+            ? failed
+            : failed.flatMap((spec) => {
+                const failures = spec.failures.filter(({ id }) => id === failureId);
+                return failures.length === 0 ? [] : [{ ...spec, failures }];
+              });
+        if (failureId !== undefined && selected.length === 0) {
+          return err(
+            (isStaleFailureId(failureId, reportId)
+              ? `failureId "${failureId}" belongs to a different report; results.json has changed since it was listed.`
+              : `Unknown failureId: "${failureId}".`) +
+              ' Call get_failed_tests with includeIds true to list the current IDs.'
+          );
+        }
 
-        const response: FailedTestsResponse = { failedCount: failed.length, tests: failed };
+        const response: FailedTestsResponse = {
+          failedCount: failed.length,
+          tests: selected.map(({ title, file, failures }) => ({
+            title,
+            file,
+            failures: failures.map(({ id, project, last }) => ({
+              ...(includeIds || failureId !== undefined ? { id } : {}),
+              project,
+              status: last?.status ?? 'unknown',
+              // Full detail lists every error; brief keeps only the first.
+              ...(detail === 'full'
+                ? { errors: resultErrorTexts(last) }
+                : { error: resultErrorText(last) }),
+              attachments: (last?.attachments ?? []).map(({ name, path }) =>
+                detail === 'full' ? { name, path } : { name }
+              ),
+            })),
+          })),
+        };
         return ok(response, failedTestsCsv, { format, pretty });
       });
     }
