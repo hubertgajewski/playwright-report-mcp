@@ -504,6 +504,19 @@ describe.skipIf(SKIP)('MCP server e2e — fixture Playwright project', () => {
       });
     });
 
+    it('returns the same failures in pages as in one response', async () => {
+      const { failedCount, tests }: FailedTestsResponse = await getFailed({});
+      const paged: FailedTestsResponse['tests'] = [];
+      for (let offset: number | null | undefined = 0; typeof offset === 'number';) {
+        const page: FailedTestsResponse = await getFailed({ offset, limit: 1 });
+        expect(page).toMatchObject({ failedCount, total: failedCount, offset, limit: 1 });
+        expect(page.tests).toHaveLength(1);
+        paged.push(...page.tests);
+        offset = page.nextOffset;
+      }
+      expect(paged).toEqual(tests);
+    });
+
     it('groups failures and selects the example of a group', async () => {
       const { groups }: FailureGroupsResponse = await getFailed({ detail: 'groups' });
       const group = groups.find(({ error }) => error?.includes('expect(received).toBe(expected)'));
