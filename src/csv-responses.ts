@@ -14,8 +14,13 @@ type FailuresReport = ReturnType<typeof summarizeFailures>;
 type FullReport = ReturnType<typeof summarizeReport>;
 type FullRunStatus = ReturnType<RunTracker['runStatus']> | ReturnType<RunTracker['idleStatus']>;
 
+/** Pagination fields are present only when a page was requested; `total` counts the selected tests. */
 export interface FailedTestsResponse {
   failedCount: number;
+  total?: number;
+  offset?: number;
+  limit?: number | null;
+  nextOffset?: number | null;
   tests: Array<{
     title: string;
     file: string;
@@ -175,11 +180,22 @@ export function runStatusCsv(status: FullRunStatus): string {
   );
 }
 
-export function failedTestsCsv({ failedCount, tests }: FailedTestsResponse): string {
+export function failedTestsCsv({
+  failedCount,
+  total,
+  offset,
+  limit,
+  nextOffset,
+  tests,
+}: FailedTestsResponse): string {
   const { rows, testIndex } = flattenTests(tests, (test) => test.failures);
   return toCsv(
     [
       shared('failedCount', failedCount),
+      shared('total', total),
+      shared('offset', offset),
+      shared('limit', limit),
+      shared('nextOffset', nextOffset),
       { name: 'id', value: (row) => row.item?.id },
       ...testIndex,
       { name: 'title', value: (row) => row.test?.title },

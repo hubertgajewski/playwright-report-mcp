@@ -194,18 +194,19 @@ Lists become numbered columns, as many as the longest list in the response needs
 | `run_tests` `full`                                   | test and project          | `summary` columns, `title`, `file`, `ok`, `project`, `status`, `duration`, `error1`…                                                                                                                                  |
 | `get_run_status`, background `run_tests`: `progress` | run                       | `runId`, `state`, `elapsedMs`, `current`, `total`, `exitCode`, `signal`, `error`, `expected`, `unexpected`, `flaky`, `skipped`, `runDuration`                                                                         |
 | `get_run_status`, background `run_tests`: `full`     | run                       | `progress` columns, `tracking`, `pid`, `startedAt`, `completedAt`, `timeoutMs`, `executable`, `arg1`…, `cwd`, `envKey1`…, `resultsPath`, `resultsExists`, `resultsMtimeMs`, `resultsSize`, `resultsUpdatedAfterStart` |
-| `get_failed_tests` `brief`                           | affected test and project | `failedCount`, `id`, `title`, `file`, `project`, `status`, `error`, `attachment1`…                                                                                                                                    |
-| `get_failed_tests` `full`                            | affected test and project | `failedCount`, `id`, `title`, `file`, `project`, `status`, `error1`…, `attachment1`, `attachmentPath1`…                                                                                                               |
+| `get_failed_tests` `brief`                           | affected test and project | `failedCount`, `total`, `offset`, `limit`, `nextOffset`, `id`, `title`, `file`, `project`, `status`, `error`, `attachment1`…                                                                                          |
+| `get_failed_tests` `full`                            | affected test and project | `failedCount`, `total`, `offset`, `limit`, `nextOffset`, `id`, `title`, `file`, `project`, `status`, `error1`…, `attachment1`, `attachmentPath1`…                                                                     |
 | `get_failed_tests` `groups`                          | group of similar failures | `failedCount`, `groupId`, `count`, `project`, `status`, `error`, `distinctErrors`, `exampleId`                                                                                                                        |
 | `get_test_attachment`                                | attachment                | `testTitle`, `project`, `file`, `attachmentName`, `content`                                                                                                                                                           |
 | `list_tests` `brief`                                 | test                      | `count`, `title`, `file`, `suite1`…, `tag1`…                                                                                                                                                                          |
 | `list_tests` `full`                                  | test and project          | `count`, `logicalTestCount`, `fileCount`, `project`, `file`, `line`, `column`, `specFile`, `title`, `suite1`…, `tag1`…                                                                                                |
 
 - `expected`, `unexpected`, `flaky`, `skipped`, and `runDuration` are the JSON `stats` (`runDuration` is `stats.duration`).
-- `exitCode`, the stats, `failedCount`, `count`, `logicalTestCount`, and `fileCount` describe the whole response. They are filled on the first row only and empty on the rows after it. The exception is `count` in `get_failed_tests` `groups`, which belongs to each group. When nothing matches, the response has only these columns and one row.
+- `exitCode`, the stats, `failedCount`, `total`, `offset`, `limit`, `nextOffset`, `count`, `logicalTestCount`, and `fileCount` describe the whole response. They are filled on the first row only and empty on the rows after it. The exception is `count` in `get_failed_tests` `groups`, which belongs to each group. When nothing matches, the response has only these columns and one row.
 - In `run_tests` `failures`, a flaky test has the status `flaky` and a `retries` count.
 - `get_failed_tests` and `run_tests` `full` add a `testIndex` column before `title` when different tests share a title and file. Rows with the same index are the same test in different projects.
 - `get_failed_tests` has an `id` column only with `includeIds` or `failureId`. See [Selecting one failure](#selecting-one-failure).
+- `get_failed_tests` has `total`, `offset`, `limit`, and `nextOffset` columns only with `offset` or `limit`. No `nextOffset` means there are no more pages. `testIndex` numbers tests within one page. See [Reading failures in pages](#reading-failures-in-pages).
 
 `get_failed_tests` in two projects, with a multiline error:
 
@@ -441,6 +442,8 @@ Reads failed tests from the existing `results.json` without re-running tests.
 | `detail`           | enum (optional)    | `brief` (default) returns the first error and omits attachment paths. `full` returns every error in `errors` and includes available paths. `groups` summarizes similar failures; see [Grouping similar failures](#grouping-similar-failures). Errors have no ANSI codes. |
 | `includeIds`       | boolean (optional) | Add an `id` to each failure. Defaults to `false`. Has no effect on `groups`.                                                                                                                                                                                             |
 | `failureId`        | string (optional)  | Return only the failure with this `id`. Cannot be combined with `groups`. See [Selecting one failure](#selecting-one-failure).                                                                                                                                           |
+| `offset`           | integer (optional) | Number of specs to skip. Defaults to `0`. Cannot be combined with `groups`. See [Reading failures in pages](#reading-failures-in-pages).                                                                                                                                 |
+| `limit`            | integer (optional) | Maximum number of specs to return, at least `1`. Without it, all remaining specs are returned. Cannot be combined with `groups`.                                                                                                                                         |
 | `format`           | enum (optional)    | `csv` (default) or `json`. See [Response formatting](#response-formatting).                                                                                                                                                                                              |
 | `pretty`           | boolean (optional) | Indent a JSON response with two spaces. Defaults to `false`. Has no effect on CSV.                                                                                                                                                                                       |
 
@@ -543,6 +546,56 @@ When a report has many failures, list them in `brief` detail with `"includeIds":
 - `failureId` works with `brief` and `full` detail and always returns the `id`. With `groups`, it returns an error.
 
 In a report with 258 failures, full details took 75,750 tokens for all failures and about 320 for one. The `brief` list took 18,058 tokens, or 19,865 with IDs (CSV, `o200k_base`, response text only).
+
+#### Reading failures in pages
+
+Pass `limit` to return only some of the failed specs, and `offset` to continue from a later one. `{ "offset": 0, "limit": 1, "format": "json", "pretty": true }` returns:
+
+```json
+{
+  "failedCount": 2,
+  "total": 2,
+  "offset": 0,
+  "limit": 1,
+  "nextOffset": 1,
+  "tests": [
+    {
+      "title": "Login test",
+      "file": "login.spec.ts",
+      "failures": [
+        {
+          "project": "chromium",
+          "status": "failed",
+          "error": "Expected: \"ok\"\nReceived: \"denied\"",
+          "attachments": [{ "name": "screenshot" }]
+        },
+        {
+          "project": "firefox",
+          "status": "failed",
+          "error": "Invalid credentials",
+          "attachments": [{ "name": "screenshot" }]
+        }
+      ]
+    }
+  ]
+}
+```
+
+- To get the next page, pass `nextOffset` as `offset`. On the last page it is `null` in JSON and left out of CSV.
+- Pages count specs, not projects. A spec that fails in several projects is never split, so a CSV page can have more rows than `limit`.
+- `total` is the number of specs that can be paged through. It equals `failedCount` unless `failureId` selects one failure, when it is `1`.
+- An `offset` past the end returns no tests and no `nextOffset`. A negative or fractional value, or a `limit` of `0`, returns an error.
+- Specs are in the same order as without paging. If `results.json` changes between two requests, start again from the first page. With `"includeIds": true`, IDs that end differently show that it changed.
+- Without `offset` and `limit`, the response has all failures and none of these fields.
+
+Smaller pages make the first response cheaper, but reading every page costs slightly more than one complete response. In a report with 258 failures (CSV, `o200k_base`, response text only):
+
+| Page size | Pages | `brief` first page | `brief` all pages | `full` first page | `full` all pages |
+| --------- | ----: | -----------------: | ----------------: | ----------------: | ---------------: |
+| 5         |    52 |                354 |            19,379 |             1,458 |           77,280 |
+| 25        |    11 |              1,703 |            18,411 |             7,176 |           75,963 |
+| 50        |     6 |              3,452 |            18,356 |            14,511 |           75,888 |
+| No paging |     1 |             18,058 |            18,058 |            75,750 |           75,750 |
 
 ### `get_test_attachment`
 

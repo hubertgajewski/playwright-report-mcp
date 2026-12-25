@@ -519,7 +519,7 @@ export function createServer(options: CreateServerOptions = {}) {
     'get_failed_tests',
     {
       description:
-        'Return tests with an unexpected outcome in the last run, including unexpected passes of test.fail() tests, with the affected projects, error messages, and attachment names. Expected failures, skipped tests, and tests that pass on retry are omitted. When many tests fail, start with detail "groups". To investigate one failure of many, list them with includeIds, then pass its id as failureId with detail "full".',
+        'Return tests with an unexpected outcome in the last run, including unexpected passes of test.fail() tests, with the affected projects, error messages, and attachment names. Expected failures, skipped tests, and tests that pass on retry are omitted. When many tests fail, start with detail "groups", or page through them with limit and offset. To investigate one failure of many, list them with includeIds, then pass its id as failureId with detail "full".',
       inputSchema: z.object({
         workingDirectory: workingDirectoryField,
         detail: z
@@ -540,13 +540,35 @@ export function createServer(options: CreateServerOptions = {}) {
           .describe(
             'Return only the failure with this id, from a response with includeIds or detail "groups". failedCount still covers the whole report. Cannot be combined with detail "groups".'
           ),
+        offset: z
+          .number()
+          .int()
+          .nonnegative()
+          .optional()
+          .describe(
+            'Number of tests to skip; defaults to 0. Pass nextOffset from the previous page to continue; no nextOffset means the last page. Cannot be combined with detail "groups".'
+          ),
+        limit: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe(
+            'Maximum number of tests to return, each with all its affected projects. Omit to return all. Cannot be combined with detail "groups".'
+          ),
         ...formatFields,
       }),
     },
-    async ({ workingDirectory, detail, includeIds, failureId, format, pretty }) => {
+    async ({ workingDirectory, detail, includeIds, failureId, offset, limit, format, pretty }) => {
+      const paginated = offset !== undefined || limit !== undefined;
       if (detail === 'groups' && failureId !== undefined) {
         return err(
           'failureId cannot be combined with detail "groups". Use detail "brief" or "full" to return one failure.'
+        );
+      }
+      if (detail === 'groups' && paginated) {
+        return err(
+          'offset and limit cannot be combined with detail "groups". Use detail "brief" or "full" to page through failures.'
         );
       }
       return withWorkingDir(config, workingDirectory, (wd) => {
@@ -578,9 +600,19 @@ export function createServer(options: CreateServerOptions = {}) {
           );
         }
 
+        const start = offset ?? 0;
+        const end = limit === undefined ? selected.length : start + limit;
         const response: FailedTestsResponse = {
           failedCount: failed.length,
-          tests: selected.map(({ title, file, failures }) => ({
+          ...(paginated
+            ? {
+                total: selected.length,
+                offset: start,
+                limit: limit ?? null,
+                nextOffset: end < selected.length ? end : null,
+              }
+            : {}),
+          tests: selected.slice(start, end).map(({ title, file, failures }) => ({
             title,
             file,
             failures: failures.map(({ id, project, last }) => ({

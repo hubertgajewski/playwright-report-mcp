@@ -551,3 +551,170 @@ describe('get_failed_tests — grouped detail', () => {
     });
   });
 });
+
+describe('get_failed_tests — pagination', () => {
+  const COUNT = 258;
+
+  /**
+   * One failed spec per index. Every fifth fails in two projects, and titles
+   * repeat, so neither rows nor titles can stand in for specs.
+   */
+  function writeFailedSpecs(count: number) {
+    const unexpected = (projectName: string, i: number) => ({
+      projectName,
+      status: 'unexpected',
+      results: [{ status: 'failed', duration: 1, error: { message: `error ${i}` } }],
+    });
+    writeCustomReport({
+      suites: [
+        {
+          title: 'a.spec.ts',
+          file: 'a.spec.ts',
+          specs: Array.from({ length: count }, (_, i) => ({
+            title: `test ${i % 100}`,
+            file: 'a.spec.ts',
+            line: i + 1,
+            ok: false,
+            tests: [
+              unexpected('chromium', i),
+              ...(i % 5 === 0 ? [unexpected('firefox', i)] : []),
+              { projectName: 'webkit', status: 'expected', results: [] },
+            ],
+          })),
+        },
+      ],
+      stats: { expected: count, unexpected: count, skipped: 0, duration: 1 },
+    });
+  }
+
+  beforeEach(() => writeFailedSpecs(COUNT));
+  afterEach(() => writeDefaultReport());
+
+  describe.each(['brief', 'full'])('%s detail', (detail) => {
+    it('returns the first page', async () => {
+      const all = await getJson({ detail });
+      const page = await getJson({ detail, offset: 0, limit: 5 });
+      expect(page).toEqual({
+        failedCount: COUNT,
+        total: COUNT,
+        offset: 0,
+        limit: 5,
+        nextOffset: 5,
+        tests: all.tests.slice(0, 5),
+      });
+    });
+
+    // 6 divides 258, so the last page is full; 5 leaves a partial one.
+    it.each([1, 5, 6, COUNT, COUNT + 1])(
+      'returns every spec once, in order, in pages of %i',
+      async (limit) => {
+        const args = { detail, includeIds: true };
+        const all = await getJson(args);
+        expect(all.tests).toHaveLength(COUNT);
+
+        const tests: unknown[] = [];
+        let pages = 0;
+        for (let offset: number | null = 0; offset !== null; pages++) {
+          const page = await getJson({ ...args, offset, limit });
+          expect(page).toMatchObject({ failedCount: COUNT, total: COUNT, offset, limit });
+          tests.push(...page.tests);
+          if (page.nextOffset !== null) expect(page.nextOffset).toBe(tests.length);
+          offset = page.nextOffset;
+        }
+        expect(pages).toBe(Math.ceil(COUNT / limit));
+        expect(tests).toEqual(all.tests);
+      }
+    );
+
+    it('returns a partial final page without a continuation', async () => {
+      const page = await getJson({ detail, offset: 255, limit: 5 });
+      expect(page).toMatchObject({ total: COUNT, offset: 255, limit: 5, nextOffset: null });
+      expect(page.tests).toHaveLength(3);
+    });
+
+    it.each([COUNT, COUNT + 1, Number.MAX_SAFE_INTEGER])(
+      'returns an empty page for offset %i',
+      async (offset) => {
+        expect(await getJson({ detail, offset, limit: 5 })).toEqual({
+          failedCount: COUNT,
+          total: COUNT,
+          offset,
+          limit: 5,
+          nextOffset: null,
+          tests: [],
+        });
+      }
+    );
+
+    it('returns an empty page for a report without failures', async () => {
+      writeFailedSpecs(0);
+      expect(await getJson({ detail, offset: 0, limit: 5 })).toEqual({
+        failedCount: 0,
+        total: 0,
+        offset: 0,
+        limit: 5,
+        nextOffset: null,
+        tests: [],
+      });
+    });
+
+    it('keeps the project outcomes of a spec on one page', async () => {
+      const { tests } = await getJson({ detail, offset: 5, limit: 1 });
+      expect(tests).toHaveLength(1);
+      expect(tests[0].failures.map(({ project }: { project: string }) => project)).toEqual([
+        'chromium',
+        'firefox',
+      ]);
+    });
+
+    it('returns the complete response without pagination fields by default', async () => {
+      const all = await getJson({ detail });
+      expect(Object.keys(all)).toEqual(['failedCount', 'tests']);
+      expect(all.tests).toHaveLength(COUNT);
+    });
+  });
+
+  it('starts at the first spec when only a limit is given', async () => {
+    expect(await getJson({ limit: 5 })).toEqual(await getJson({ offset: 0, limit: 5 }));
+  });
+
+  it('returns all remaining specs when only an offset is given', async () => {
+    const page = await getJson({ offset: 250 });
+    expect(page).toMatchObject({ total: COUNT, offset: 250, limit: null, nextOffset: null });
+    expect(page.tests).toEqual((await getJson({})).tests.slice(250));
+  });
+
+  it('paginates the selection of a failureId and counts it in total', async () => {
+    const { tests } = await getJson({ includeIds: true, offset: 5, limit: 1 });
+    const failureId = tests[0].failures[1].id;
+    const page = await getJson({ failureId, limit: 5 });
+    expect(page).toMatchObject({ failedCount: COUNT, total: 1, offset: 0, nextOffset: null });
+    expect(page.tests).toMatchObject([{ failures: [{ id: failureId, project: 'firefox' }] }]);
+
+    expect(await getJson({ failureId, offset: 1, limit: 5 })).toMatchObject({
+      failedCount: COUNT,
+      total: 1,
+      nextOffset: null,
+      tests: [],
+    });
+  });
+
+  it.each([
+    [{ offset: -1 }, 'offset'],
+    [{ offset: 1.5 }, 'offset'],
+    [{ limit: 0 }, 'limit'],
+    [{ limit: -5 }, 'limit'],
+    [{ limit: 2.5 }, 'limit'],
+  ])('rejects %o', async (args, field) => {
+    const { isError, text } = await query(args);
+    expect(isError).toBe(true);
+    expect(text).toMatch(new RegExp(`validation error.*${field}: .*expected`, 'is'));
+  });
+
+  it.each([{ offset: 0 }, { limit: 5 }])('rejects %o with grouped detail', async (args) => {
+    expect(await query({ detail: 'groups', ...args })).toEqual({
+      isError: true,
+      text: 'ERROR: offset and limit cannot be combined with detail "groups". Use detail "brief" or "full" to page through failures.',
+    });
+  });
+});

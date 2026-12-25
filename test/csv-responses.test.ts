@@ -187,8 +187,17 @@ function readFullReport(rows: CsvRow[]) {
 }
 
 function readFailedTests(rows: CsvRow[], detail: 'brief' | 'full') {
+  const paginated = (rows[0].total ?? null) !== null;
   return {
     failedCount: number(rows[0].failedCount),
+    ...(paginated
+      ? {
+          total: number(rows[0].total),
+          offset: number(rows[0].offset),
+          limit: number(rows[0].limit),
+          nextOffset: number(rows[0].nextOffset),
+        }
+      : {}),
     tests: groupTests(rows).map((group) => ({
       title: group[0].title,
       file: group[0].file,
@@ -350,6 +359,30 @@ describe('CSV responses carry the same data as JSON', () => {
         expect(one.rows[0]).toMatchObject({ failedCount: '3', id });
         expect(readFailedTests(one.rows, detail)).toEqual(one.json);
       }
+    });
+
+    it.each(['brief', 'full'] as const)('%s in pages', async (detail) => {
+      const shared = ['failedCount', 'total', 'offset', 'limit', 'nextOffset'];
+      const first = await both('get_failed_tests', { detail, offset: 0, limit: 2 });
+      expect(first.header.slice(0, 6)).toEqual([...shared, 'title']);
+      expectFirstRowOnly(first.rows, shared);
+      expect(first.rows).toHaveLength(4);
+      expect(first.json).toMatchObject({ total: 3, offset: 0, limit: 2, nextOffset: 2 });
+      expect(readFailedTests(first.rows, detail)).toEqual(first.json);
+
+      const last = await both('get_failed_tests', { detail, offset: 2, limit: 2 });
+      expect(last.header.slice(0, 5)).toEqual([...shared.slice(0, 4), 'title']);
+      expect(last.json).toMatchObject({ total: 3, offset: 2, limit: 2, nextOffset: null });
+      expect(readFailedTests(last.rows, detail)).toEqual(last.json);
+
+      const beyond = await both('get_failed_tests', { detail, offset: 3, limit: 2 });
+      expect(beyond.csv).toBe('failedCount,total,offset,limit\n3,3,3,2');
+      expect(readFailedTests(beyond.rows, detail)).toEqual(beyond.json);
+
+      const rest = await both('get_failed_tests', { detail, offset: 1 });
+      expect(rest.header.slice(0, 4)).toEqual(['failedCount', 'total', 'offset', 'testIndex']);
+      expect(rest.json).toMatchObject({ limit: null, nextOffset: null });
+      expect(readFailedTests(rest.rows, detail)).toEqual(rest.json);
     });
 
     it('groups', async () => {
