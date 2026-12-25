@@ -101,6 +101,16 @@ describe('errorPattern', () => {
       goto("http://localhost:3000/users/O'Neil/edit"),
       goto("http://localhost:3000/users/O'Brien"),
     ],
+    [
+      'URL paths with quoted keys',
+      goto("http://localhost:3000/Customers('ALFKI')/Orders"),
+      goto("http://localhost:3000/Customers('ALFKI')/Products"),
+    ],
+    [
+      'paths of quoted URLs',
+      "Error: cannot load 'http://a.test/x', status 404",
+      "Error: cannot load 'http://a.test/y', status 404",
+    ],
   ])('ignores %s', (_, a, b) => {
     expect(a).not.toBe(b);
     expect(errorPattern(a)).toBe(errorPattern(b));

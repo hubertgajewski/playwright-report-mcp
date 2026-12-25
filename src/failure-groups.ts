@@ -10,8 +10,8 @@ const DIFF_HEADER = /^(?:- Expected|\+ Received)(?: [a-z]+)* +[-+] +\d+$/;
 const SECTION_START =
   /^(?:(?:Locator|Timeout|Error|Call [Ll]og):|Received function did not throw$)/;
 const CALL_LOG = /^Call [Ll]og:$/;
-// An apostrophe is part of the URL only before more of it; otherwise it closes a quoted URL.
-const URL_PATH = /(\bhttps?:\/\/[^\s/?#"'`<>]+)(?:[^\s"'`<>]|'(?=[\w/%]))*/g;
+// A URL path can contain apostrophes, so one ends the URL only if another comes right before it.
+const URL_PATH = /(\bhttps?:\/\/[^\s/?#"'`<>]+)(?:(?<='\1)[^\s"'`<>]*|[^\s"`<>]*)/g;
 
 /** Whether `text` opens a quoted string without closing it, or closes one opened earlier. */
 function togglesString(text: string): boolean {
