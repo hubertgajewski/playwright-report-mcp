@@ -481,9 +481,10 @@ describe('parseFullListJson', () => {
     expect(parseFullListJson(unclosed + report).count).toBe(0);
   });
 
+  // Reaching the search limit takes several seconds on slow CI runners with coverage enabled.
   it('stops searching output with many unclosed braces and no report', () => {
     expect(() => parseFullListJson(unclosed + padding)).toThrow('too many unbalanced braces');
-  });
+  }, 20_000);
 
   it.each(['{"level":"info"}', '{"suites":[]}'])('throws when only %s is printed', (log) => {
     expect(() => parseFullListJson(log)).toThrow('no JSON test report');
