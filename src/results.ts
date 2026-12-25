@@ -237,24 +237,22 @@ export function collectSpecs(
   return Array.from(walkSuiteSpecs(suites, filePath), ({ spec, file }) => ({ spec, file }));
 }
 
-/** Playwright sets `message` for thrown Errors and `value` for any other thrown value. */
+/**
+ * The first error without terminal formatting, which costs many tokens and says nothing.
+ * Playwright sets `message` for thrown Errors and `value` for any other thrown value.
+ */
 export function resultErrorText(result: PwResult | undefined): string | null {
-  return result?.error?.message ?? result?.error?.value ?? null;
-}
-
-/** The first error without terminal formatting, which costs many tokens and says nothing. */
-export function resultPlainErrorText(result: PwResult | undefined): string | null {
-  const error = resultErrorText(result);
-  return error === null ? null : stripVTControlCharacters(error);
+  const error = result?.error?.message ?? result?.error?.value;
+  return error === undefined ? null : stripVTControlCharacters(error);
 }
 
 /**
- * Every error message for an attempt, in Playwright's order and formatting.
+ * Every error message for an attempt, in Playwright's order, without terminal formatting.
  * When no `errors` entry has a message, falls back to the singular error.
  */
 export function resultErrorTexts(result: PwResult | undefined): string[] {
   const messages = (result?.errors ?? []).flatMap(({ message }) =>
-    message === undefined ? [] : [message]
+    message === undefined ? [] : [stripVTControlCharacters(message)]
   );
   if (messages.length > 0) return messages;
   const error = resultErrorText(result);
@@ -312,7 +310,7 @@ export function summarizeFailures(report: PwReport, exitCode: number) {
         failures.push({
           ...base,
           status: last?.status ?? 'unknown',
-          error: resultPlainErrorText(last),
+          error: resultErrorText(last),
         });
       } else if (test.status === 'flaky') {
         flaky.push({ ...base, retries: Math.max(test.results.length - 1, 0) });

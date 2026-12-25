@@ -25,8 +25,8 @@ import {
   parseFullListJson,
   parseListJson,
   readLastReportResult,
+  resultErrorText,
   resultErrorTexts,
-  resultPlainErrorText,
   RUN_TESTS_DETAIL_LEVELS,
   summarizeRunReport,
   type PwReport,
@@ -374,7 +374,7 @@ export function createServer(options: CreateServerOptions = {}) {
           .enum(RUN_TESTS_INPUT_DETAIL_LEVELS)
           .optional()
           .describe(
-            'Response detail. Foreground: "summary" returns exitCode and stats only; "failures" (default) adds every unexpected test with its final error, plus flaky tests; "full" returns every test result for every project, including every final-attempt error. Background (wait false): "progress" (default) returns runId, state, elapsedMs, progress, exitCode, error, stats, and signal when set; "full" adds tracking, pid, timestamps, timeoutMs, command, envKeys, and results.json metadata. "progress" is rejected for foreground runs; "summary" and "failures" are ignored for background runs.'
+            'Response detail. Foreground: "summary" returns exitCode and stats only; "failures" (default) adds every unexpected test with its final error, plus flaky tests; "full" returns every test result for every project, including every final-attempt error. Errors are plain text without ANSI codes. Background (wait false): "progress" (default) returns runId, state, elapsedMs, progress, exitCode, error, stats, and signal when set; "full" adds tracking, pid, timestamps, timeoutMs, command, envKeys, and results.json metadata. "progress" is rejected for foreground runs; "summary" and "failures" are ignored for background runs.'
           ),
         ...formatFields,
       }),
@@ -521,7 +521,7 @@ export function createServer(options: CreateServerOptions = {}) {
           .enum(['brief', 'full'])
           .default('brief')
           .describe(
-            '"brief" (default) returns the first error as plain text and attachment names. "full" returns every final-attempt error with original formatting, plus available attachment paths.'
+            '"brief" (default) returns the first error and attachment names. "full" returns every final-attempt error, plus available attachment paths. Errors are plain text without ANSI codes.'
           ),
         ...formatFields,
       }),
@@ -540,10 +540,10 @@ export function createServer(options: CreateServerOptions = {}) {
               return {
                 project: test.projectName,
                 status: last?.status ?? 'unknown',
-                // Full detail lists every error; brief keeps only the first, as plain text.
+                // Full detail lists every error; brief keeps only the first.
                 ...(detail === 'full'
                   ? { errors: resultErrorTexts(last) }
-                  : { error: resultPlainErrorText(last) }),
+                  : { error: resultErrorText(last) }),
                 attachments: (last?.attachments ?? []).map(({ name, path }) =>
                   detail === 'full' ? { name, path } : { name }
                 ),

@@ -27,6 +27,9 @@ setupMcpClient();
 // Everything the escaping rules cover, including text that looks like an escape.
 const TRICKY =
   '  \x1b[31mExpected: "a, b"\x1b[39m\r\nReceived:\t\'C:\\new\' \\n \\e \\u001b\u2028zażółć 🎭\n';
+// TRICKY as an error message: only the real ANSI codes are gone, not the text that looks like one.
+const TRICKY_ERROR =
+  '  Expected: "a, b"\r\nReceived:\t\'C:\\new\' \\n \\e \\u001b\u2028zażółć 🎭\n';
 
 const attachmentPath = join(resultsDir, 'tricky, "notes".txt');
 writeFileSync(attachmentPath, TRICKY);
@@ -289,6 +292,7 @@ describe('CSV responses carry the same data as JSON', () => {
       ]);
       expect(rows).toHaveLength(7);
       expect(readFailures(rows)).toEqual(json);
+      expect(json.failures[0].error).toBe(TRICKY_ERROR);
       expectFirstRowOnly(rows, header.slice(0, 6));
     });
 
@@ -297,7 +301,7 @@ describe('CSV responses carry the same data as JSON', () => {
       expect(rows).toHaveLength(9);
       expectFirstRowOnly(rows, header.slice(0, 6));
       expect(readFullReport(rows)).toEqual(json);
-      expect(json.tests[1].results[0].errors).toEqual([TRICKY, '', 'third']);
+      expect(json.tests[1].results[0].errors).toEqual([TRICKY_ERROR, '', 'third']);
       expect(json.tests.at(-1)).toMatchObject({ title: 'has no project', results: [] });
     });
 
@@ -319,6 +323,9 @@ describe('CSV responses carry the same data as JSON', () => {
       expect(rows).toHaveLength(6);
       expectFirstRowOnly(rows, ['failedCount']);
       expect(readFailedTests(rows, detail)).toEqual(json);
+      expect(json.tests[0].failures[0]).toMatchObject(
+        detail === 'full' ? { errors: [TRICKY_ERROR, '', 'third'] } : { error: TRICKY_ERROR }
+      );
       expect(header).toEqual([
         ...['failedCount', 'testIndex', 'title', 'file', 'project', 'status'],
         ...(detail === 'brief'
