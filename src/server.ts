@@ -7,6 +7,7 @@ import { z } from 'zod';
 import {
   attachmentCsv,
   failedTestsCsv,
+  failureGroupsCsv,
   listTestsCsv,
   runReportCsv,
   runStatusCsv,
@@ -16,6 +17,7 @@ import { CsvTooLargeError } from './csv.js';
 import { loadConfig, type ServerConfig } from './config.js';
 import { validateEnvOverrides } from './env-policy.js';
 import { errorMessage } from './errors.js';
+import { groupFailures } from './failure-groups.js';
 import { loadPackageMeta, type PackageMeta } from './package-meta.js';
 import { resolveContainedRealPath, resolveWorkingDir } from './path-policy.js';
 import {
@@ -517,14 +519,14 @@ export function createServer(options: CreateServerOptions = {}) {
     'get_failed_tests',
     {
       description:
-        'Return tests with an unexpected outcome in the last run, including unexpected passes of test.fail() tests, with the affected projects, error messages, and attachment names. Expected failures, skipped tests, and tests that pass on retry are omitted. To investigate one failure of many, list them with includeIds, then pass its id as failureId with detail "full".',
+        'Return tests with an unexpected outcome in the last run, including unexpected passes of test.fail() tests, with the affected projects, error messages, and attachment names. Expected failures, skipped tests, and tests that pass on retry are omitted. When many tests fail, start with detail "groups". To investigate one failure of many, list them with includeIds, then pass its id as failureId with detail "full".',
       inputSchema: z.object({
         workingDirectory: workingDirectoryField,
         detail: z
-          .enum(['brief', 'full'])
+          .enum(['brief', 'full', 'groups'])
           .default('brief')
           .describe(
-            '"brief" (default) returns the first error and attachment names. "full" returns every final-attempt error, plus available attachment paths. Errors are plain text without ANSI codes.'
+            '"brief" (default) returns the first error and attachment names. "full" returns every final-attempt error, plus available attachment paths. "groups" returns one entry per project, status, and similar first error, with its failure count, one example error, the number of distinct errors, and an exampleId to pass as failureId; similar errors can have different causes. Errors are plain text without ANSI codes.'
           ),
         includeIds: z
           .boolean()
@@ -536,18 +538,30 @@ export function createServer(options: CreateServerOptions = {}) {
           .string()
           .optional()
           .describe(
-            'Return only the failure with this id, from a response with includeIds. failedCount still covers the whole report.'
+            'Return only the failure with this id, from a response with includeIds or detail "groups". failedCount still covers the whole report. Cannot be combined with detail "groups".'
           ),
         ...formatFields,
       }),
     },
     async ({ workingDirectory, detail, includeIds, failureId, format, pretty }) => {
+      if (detail === 'groups' && failureId !== undefined) {
+        return err(
+          'failureId cannot be combined with detail "groups". Use detail "brief" or "full" to return one failure.'
+        );
+      }
       return withWorkingDir(config, workingDirectory, (wd) => {
         const report = readReportOrError(config, wd.dir, LAST_REPORT_MESSAGES);
         if (!report.ok) return report.response;
 
         const { reportId } = report;
         const failed = collectFailedSpecs(report.report, reportId);
+        if (detail === 'groups') {
+          return ok(
+            { failedCount: failed.length, groups: groupFailures(failed) },
+            failureGroupsCsv,
+            { format, pretty }
+          );
+        }
         const selected =
           failureId === undefined
             ? failed

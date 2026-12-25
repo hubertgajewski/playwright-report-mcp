@@ -196,12 +196,13 @@ Lists become numbered columns, as many as the longest list in the response needs
 | `get_run_status`, background `run_tests`: `full`     | run                       | `progress` columns, `tracking`, `pid`, `startedAt`, `completedAt`, `timeoutMs`, `executable`, `arg1`…, `cwd`, `envKey1`…, `resultsPath`, `resultsExists`, `resultsMtimeMs`, `resultsSize`, `resultsUpdatedAfterStart` |
 | `get_failed_tests` `brief`                           | affected test and project | `failedCount`, `id`, `title`, `file`, `project`, `status`, `error`, `attachment1`…                                                                                                                                    |
 | `get_failed_tests` `full`                            | affected test and project | `failedCount`, `id`, `title`, `file`, `project`, `status`, `error1`…, `attachment1`, `attachmentPath1`…                                                                                                               |
+| `get_failed_tests` `groups`                          | group of similar failures | `failedCount`, `groupId`, `count`, `project`, `status`, `error`, `distinctErrors`, `exampleId`                                                                                                                        |
 | `get_test_attachment`                                | attachment                | `testTitle`, `project`, `file`, `attachmentName`, `content`                                                                                                                                                           |
 | `list_tests` `brief`                                 | test                      | `count`, `title`, `file`, `suite1`…, `tag1`…                                                                                                                                                                          |
 | `list_tests` `full`                                  | test and project          | `count`, `logicalTestCount`, `fileCount`, `project`, `file`, `line`, `column`, `specFile`, `title`, `suite1`…, `tag1`…                                                                                                |
 
 - `expected`, `unexpected`, `flaky`, `skipped`, and `runDuration` are the JSON `stats` (`runDuration` is `stats.duration`).
-- `exitCode`, the stats, `failedCount`, `count`, `logicalTestCount`, and `fileCount` describe the whole response. They are filled on the first row only and empty on the rows after it. When nothing matches, the response has only these columns and one row.
+- `exitCode`, the stats, `failedCount`, `count`, `logicalTestCount`, and `fileCount` describe the whole response. They are filled on the first row only and empty on the rows after it. The exception is `count` in `get_failed_tests` `groups`, which belongs to each group. When nothing matches, the response has only these columns and one row.
 - In `run_tests` `failures`, a flaky test has the status `flaky` and a `retries` count.
 - `get_failed_tests` and `run_tests` `full` add a `testIndex` column before `title` when different tests share a title and file. Rows with the same index are the same test in different projects.
 - `get_failed_tests` has an `id` column only with `includeIds` or `failureId`. See [Selecting one failure](#selecting-one-failure).
@@ -434,16 +435,70 @@ If your environment already sets `PW_TEST_REPORTER` or Playwright lacks that hoo
 
 Reads failed tests from the existing `results.json` without re-running tests.
 
-| Input              | Type               | Description                                                                                                                                                           |
-| ------------------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `workingDirectory` | string (optional)  | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`.                                                                                             |
-| `detail`           | enum (optional)    | `brief` (default) returns the first error and omits attachment paths. `full` returns every error in `errors` and includes available paths. Errors have no ANSI codes. |
-| `includeIds`       | boolean (optional) | Add an `id` to each failure. Defaults to `false`.                                                                                                                     |
-| `failureId`        | string (optional)  | Return only the failure with this `id`. See [Selecting one failure](#selecting-one-failure).                                                                          |
-| `format`           | enum (optional)    | `csv` (default) or `json`. See [Response formatting](#response-formatting).                                                                                           |
-| `pretty`           | boolean (optional) | Indent a JSON response with two spaces. Defaults to `false`. Has no effect on CSV.                                                                                    |
+| Input              | Type               | Description                                                                                                                                                                                                                                                              |
+| ------------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `workingDirectory` | string (optional)  | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`.                                                                                                                                                                                                |
+| `detail`           | enum (optional)    | `brief` (default) returns the first error and omits attachment paths. `full` returns every error in `errors` and includes available paths. `groups` summarizes similar failures; see [Grouping similar failures](#grouping-similar-failures). Errors have no ANSI codes. |
+| `includeIds`       | boolean (optional) | Add an `id` to each failure. Defaults to `false`. Has no effect on `groups`.                                                                                                                                                                                             |
+| `failureId`        | string (optional)  | Return only the failure with this `id`. Cannot be combined with `groups`. See [Selecting one failure](#selecting-one-failure).                                                                                                                                           |
+| `format`           | enum (optional)    | `csv` (default) or `json`. See [Response formatting](#response-formatting).                                                                                                                                                                                              |
+| `pretty`           | boolean (optional) | Indent a JSON response with two spaces. Defaults to `false`. Has no effect on CSV.                                                                                                                                                                                       |
 
 Returns specs with unexpected outcomes. `failedCount` counts specs, not projects or retry attempts. Each spec lists only projects whose Playwright outcome is `unexpected`, including unexpected passes; expected failures, skipped tests, and flaky retries are excluded. The status is the final attempt status, or `unknown` when there are no attempts. As with `run_tests`, the brief `error` falls back to the thrown value when a test throws something that is not an `Error`, and is `null` when there is neither. Full detail returns `errors` instead (see [Full-detail errors](#full-detail-errors)).
+
+#### Grouping similar failures
+
+When many tests fail, start with `"detail": "groups"` to see which errors repeat. With `"format": "json"` and `"pretty": true`:
+
+```json
+{
+  "failedCount": 130,
+  "groups": [
+    {
+      "groupId": "G1",
+      "count": 129,
+      "project": "chromium",
+      "status": "failed",
+      "error": "Error: Shared release\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"current\"\nReceived: \"previous\"",
+      "distinctErrors": 1,
+      "exampleId": "F1-3fa9c1d2"
+    },
+    {
+      "groupId": "G2",
+      "count": 1,
+      "project": "chromium",
+      "status": "timedOut",
+      "error": "Test timeout of 90000ms exceeded.",
+      "distinctErrors": 1,
+      "exampleId": "F29-3fa9c1d2"
+    }
+  ]
+}
+```
+
+Failures are in the same group when they have the same project, status, and first error, ignoring:
+
+- expected and received values of `expect` assertions, including diffs
+- paths, queries, and fragments of `http` and `https` URLs
+- call log entries after the first
+- differences in spacing
+
+Anything else, such as another locator, matcher, or assertion message, starts a new group.
+
+- `count`: failures in the group, one per test and project. The counts can add up to more than `failedCount`, which counts a test once even if it fails in several projects.
+- `distinctErrors`: how many different error texts the group has, including the ignored parts. It is `0` when the failures have no error, such as unexpected passes.
+- `error`: the complete error of one failure in the group. When `distinctErrors` is above 1, other failures have different values. Use `brief` to list them.
+- `exampleId`: the ID of that failure. Pass it as `failureId` with `"detail": "full"` for all its errors and attachments.
+
+Groups are listed from largest to smallest. `groupId` only numbers them within the response.
+
+A group is not a diagnosis: similar errors can have different causes. Only the error text is compared, so an unusual custom message can split one problem into several groups or merge different ones. For example, all test timeouts of the same length are grouped, whatever they were waiting for, and so are unrelated `toBe` assertions without a custom message.
+
+| CSV response (`o200k_base`)          | `brief` tokens | `groups` tokens | Reduction |
+| ------------------------------------ | -------------: | --------------: | --------: |
+| 129 failures, 127 with one error     |          8,425 |             289 |     96.6% |
+| 258 failures, each with other values |         18,058 |              76 |     99.6% |
+| 8 unrelated failures                 |          1,128 |           1,006 |     10.8% |
 
 #### Selecting one failure
 
@@ -482,10 +537,10 @@ When a report has many failures, list them in `brief` detail with `"includeIds":
    ```
 
 - Each `id` stands for one test in one project, so it is unique even when tests share a title, file, or project. Pass it exactly as returned.
-- IDs are the same in CSV and JSON and at both detail levels, for as long as the content of `results.json` stays the same. After another run, an old ID returns an error, even if the same test failed again.
+- IDs are the same in CSV and JSON and at every detail level, for as long as the content of `results.json` stays the same. After another run, an old ID returns an error, even if the same test failed again.
 - An unknown ID also returns an error. The tool never falls back to the full list.
 - `failedCount` still counts every failed spec in the report, not just the selected one.
-- `failureId` works with either `detail` and always returns the `id`.
+- `failureId` works with `brief` and `full` detail and always returns the `id`. With `groups`, it returns an error.
 
 In a report with 258 failures, full details took 75,750 tokens for all failures and about 320 for one. The `brief` list took 18,058 tokens, or 19,865 with IDs (CSV, `o200k_base`, response text only).
 

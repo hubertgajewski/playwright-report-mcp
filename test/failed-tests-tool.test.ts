@@ -14,10 +14,22 @@ import {
   writeReportWithRetriedErrors,
 } from './helpers/mcp.js';
 import { readCsv } from './helpers/csv.js';
+import type { FailureGroupsResponse } from '../src/csv-responses.js';
 import type { FailedTestsResult, FullFailedTestsResult, TextContent } from './helpers/mcp.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 setupMcpClient();
+
+async function query(args: Record<string, unknown>) {
+  const result = await client.callTool({ name: 'get_failed_tests', arguments: args });
+  return { isError: result.isError ?? false, text: (result.content as TextContent[])[0].text };
+}
+
+async function getJson(args: Record<string, unknown>) {
+  const { isError, text } = await query({ ...args, format: 'json' });
+  expect(isError).toBe(false);
+  return JSON.parse(text);
+}
 
 describe('get_failed_tests', () => {
   let data: ReturnType<typeof parseFailedTestsResult>;
@@ -295,17 +307,6 @@ describe('get_failed_tests — failure IDs', () => {
     tests: Array<{ title: string; file: string; failures: Array<{ id: string; project: string }> }>;
   };
 
-  async function query(args: Record<string, unknown>) {
-    const result = await client.callTool({ name: 'get_failed_tests', arguments: args });
-    return { isError: result.isError ?? false, text: (result.content as TextContent[])[0].text };
-  }
-
-  async function getJson(args: Record<string, unknown>): Promise<Listed> {
-    const { isError, text } = await query({ ...args, format: 'json' });
-    expect(isError).toBe(false);
-    return JSON.parse(text);
-  }
-
   const idsIn = ({ tests }: Listed) =>
     tests.flatMap(({ failures }) => failures.map(({ id }) => id));
 
@@ -413,5 +414,140 @@ describe('get_failed_tests — failure IDs', () => {
     writeCustomReport({ ...REPORT, suites: [] });
     expect(await getJson({ includeIds: true })).toEqual({ failedCount: 0, tests: [] });
     expect((await query({ failureId: 'F1' })).isError).toBe(true);
+  });
+});
+
+describe('get_failed_tests — grouped detail', () => {
+  const ASSERTION =
+    'Error: Shared release\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: "current"\nReceived: "previous"';
+  const TIMEOUT = 'Test timeout of 90000ms exceeded.';
+
+  type Outcome = [project: string, status: string, message: string | null];
+
+  /** One spec per entry, with one unexpected test for each of its outcomes. */
+  function writeFailures(specs: Outcome[][]) {
+    writeCustomReport({
+      suites: [
+        {
+          title: 'a.spec.ts',
+          file: 'a.spec.ts',
+          specs: specs.map((outcomes, i) => ({
+            title: `test ${i}`,
+            file: 'a.spec.ts',
+            line: i + 1,
+            ok: false,
+            tests: outcomes.map(([projectName, status, message]) => ({
+              projectName,
+              status: 'unexpected',
+              results: [
+                { status, duration: 1, ...(message === null ? {} : { error: { message } }) },
+              ],
+            })),
+          })),
+        },
+      ],
+      stats: { expected: 0, unexpected: specs.length, skipped: 0, duration: 1 },
+    });
+  }
+
+  const getGroups = (): Promise<FailureGroupsResponse> => getJson({ detail: 'groups' });
+
+  afterEach(() => writeDefaultReport());
+
+  it('groups 129 identical assertions and one timeout, largest group first', async () => {
+    writeFailures([
+      [['chromium', 'timedOut', TIMEOUT]],
+      ...Array.from({ length: 129 }, (): Outcome[] => [['chromium', 'failed', ASSERTION]]),
+    ]);
+    const data = await getGroups();
+    expect(data).toEqual({
+      failedCount: 130,
+      groups: [
+        {
+          groupId: 'G1',
+          count: 129,
+          project: 'chromium',
+          status: 'failed',
+          error: ASSERTION,
+          distinctErrors: 1,
+          exampleId: expect.stringMatching(/^F2-[0-9a-f]{8}$/),
+        },
+        {
+          groupId: 'G2',
+          count: 1,
+          project: 'chromium',
+          status: 'timedOut',
+          error: TIMEOUT,
+          distinctErrors: 1,
+          exampleId: expect.stringMatching(/^F1-[0-9a-f]{8}$/),
+        },
+      ],
+    });
+    // Grouping is deterministic, and includeIds adds nothing.
+    expect(await getJson({ detail: 'groups', includeIds: true })).toEqual(data);
+  });
+
+  it('counts the distinct errors of a group and keeps each one available', async () => {
+    const errors = ['one', 'two', 'two', 'three'].map((value) =>
+      ASSERTION.replace('previous', value)
+    );
+    writeFailures(errors.map((error) => [['chromium', 'failed', `\x1b[31m${error}\x1b[39m`]]));
+
+    const { groups } = await getGroups();
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ count: 4, distinctErrors: 3, error: errors[0] });
+
+    const example = await getJson({ detail: 'full', failureId: groups[0].exampleId });
+    expect(example.tests[0].failures[0].errors).toEqual([errors[0]]);
+    const { tests } = await getJson({ detail: 'brief' });
+    expect(
+      tests.map(({ failures }: { failures: Array<{ error: string }> }) => failures[0].error)
+    ).toEqual(errors);
+  });
+
+  it('keeps projects and statuses apart and counts one failure per project', async () => {
+    writeFailures([
+      [
+        ['chromium', 'failed', ASSERTION],
+        ['firefox', 'failed', ASSERTION],
+      ],
+      [
+        ['chromium', 'failed', ASSERTION],
+        ['firefox', 'interrupted', ASSERTION],
+      ],
+    ]);
+    const { failedCount, groups } = await getGroups();
+    expect(failedCount).toBe(2);
+    expect(groups).toMatchObject([
+      { groupId: 'G1', count: 2, project: 'chromium', status: 'failed' },
+      { groupId: 'G2', count: 1, project: 'firefox', status: 'failed' },
+      { groupId: 'G3', count: 1, project: 'firefox', status: 'interrupted' },
+    ]);
+  });
+
+  it('groups failures without an error, apart from those with an empty one', async () => {
+    writeFailures([
+      [['chromium', 'passed', null]],
+      [['chromium', 'passed', null]],
+      [['chromium', 'passed', '']],
+    ]);
+    expect((await getGroups()).groups).toMatchObject([
+      { count: 2, status: 'passed', error: null, distinctErrors: 0 },
+      { count: 1, status: 'passed', error: '', distinctErrors: 1 },
+    ]);
+  });
+
+  it('returns no groups when nothing failed', async () => {
+    writeFailures([]);
+    expect(await getGroups()).toEqual({ failedCount: 0, groups: [] });
+  });
+
+  it('rejects a failureId', async () => {
+    writeFailures([[['chromium', 'failed', ASSERTION]]]);
+    const [{ exampleId }] = (await getGroups()).groups;
+    expect(await query({ detail: 'groups', failureId: exampleId })).toEqual({
+      isError: true,
+      text: 'ERROR: failureId cannot be combined with detail "groups". Use detail "brief" or "full" to return one failure.',
+    });
   });
 });
