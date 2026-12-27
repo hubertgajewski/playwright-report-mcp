@@ -40,6 +40,17 @@ describe('get_failed_tests', () => {
     );
   });
 
+  it('guides agents from grouped errors to a single diagnostic or a limited page', async () => {
+    const { tools } = await client.listTools();
+    const tool = tools.find(({ name }) => name === 'get_failed_tests')!;
+    expect(tool.description).toMatch(/groups.*count.*distinctErrors/);
+    expect(tool.description).toMatch(/exampleId.*failureId.*full/);
+    expect(tool.description).toMatch(/includeIds.*limit.*nextOffset.*offset/);
+    expect(tool.description).toContain('spec filter is unsupported');
+    expect(tool.inputSchema.properties?.detail).toMatchObject({ default: 'brief' });
+    expect(tool.inputSchema.properties?.format).toMatchObject({ default: 'csv' });
+  });
+
   it('returns only failed tests', () => {
     expect(data.failedCount).toBe(1);
     expect(data.tests[0].title).toBe('login fails with wrong password');

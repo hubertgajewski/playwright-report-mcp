@@ -505,9 +505,11 @@ A group is not a diagnosis: similar errors can have different causes. Only the e
 
 #### Selecting one failure
 
-When a report has many failures, list them in `brief` detail with `"includeIds": true`, then request full details for one of them.
+If a group already gives you an `exampleId`, pass it directly as `failureId`. For example, to inspect the timeout in the second group above, request `{ "detail": "full", "failureId": "F29-3fa9c1d2" }`. Stop when the evidence answers your question. Without a failure ID or pagination, a full request returns every failure.
 
-1. `{ "includeIds": true }` adds an `id` to every failure:
+If you need to choose a test by title or compare differing values, request a [brief page](#reading-failures-in-pages) with IDs, such as `{ "includeIds": true, "limit": 5 }`. Follow `nextOffset` only if you need more results. The `spec` filter is unavailable on `get_failed_tests`.
+
+1. For a small report with two failed specs, `{ "includeIds": true }` adds an `id` to each project outcome:
 
    ```csv
    failedCount,id,title,file,project,status,error,attachment1
