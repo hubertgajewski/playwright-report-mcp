@@ -43,7 +43,12 @@ describe('get_failed_tests', () => {
   it('guides agents from grouped errors to a single diagnostic or a limited page', async () => {
     const { tools } = await client.listTools();
     const tool = tools.find(({ name }) => name === 'get_failed_tests')!;
-    expect(tool.description).toMatch(/groups.*count.*distinctErrors/);
+    expect(tool.description).toContain('detail "groups"');
+    expect(tool.description).toContain('count (affected test/project pairs)');
+    expect(tool.description).toContain('distinctErrors (unique first error messages)');
+    expect(tool.description).toContain('If distinctErrors > 1, one example omits other variants');
+    expect(tool.description).toContain('Similar messages can have different causes');
+    expect(tool.description).toContain('Avoid unrestricted full lists');
     expect(tool.description).toMatch(/exampleId.*failureId.*full/);
     expect(tool.description).toMatch(/includeIds.*limit.*nextOffset.*offset/);
     expect(tool.description).toContain('spec filter is unsupported');

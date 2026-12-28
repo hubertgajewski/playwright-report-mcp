@@ -519,7 +519,7 @@ export function createServer(options: CreateServerOptions = {}) {
     'get_failed_tests',
     {
       description:
-        'Read unexpected Playwright outcomes. Default: brief CSV. For repeated failures, request detail "groups". Compare count and distinctErrors. Use exampleId as failureId with detail "full" for one diagnostic. Similar messages can have different causes. For titles or values, request brief results with includeIds and an explicit limit. Use nextOffset as offset only when more evidence is needed. Avoid unrestricted full lists. The spec filter is unsupported.',
+        'Read unexpected Playwright outcomes as brief CSV by default. For repeated failures, request detail "groups". Compare count (affected test/project pairs) and distinctErrors (unique first error messages). If distinctErrors > 1, one example omits other variants. Similar messages can have different causes. Pass exampleId as failureId with detail "full" for one diagnostic. For titles or differing values, use brief with includeIds and an explicit limit. Pass nextOffset as offset only if more evidence is needed. Avoid unrestricted full lists. The spec filter is unsupported.',
       inputSchema: z.object({
         workingDirectory: workingDirectoryField,
         detail: z
