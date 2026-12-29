@@ -162,6 +162,14 @@ describe('errorPattern', () => {
       toHaveText("locator('h1')", 'Expected pattern: /a"b/\nReceived string:  "c"'),
     ],
     [
+      'timeouts after a negated regular expression with a quote',
+      toHaveText("locator('p')", 'Expected pattern: not /"/\nReceived string: "\\"a\\""'),
+      toHaveText("locator('p')", 'Expected pattern: not /"/\nReceived string: "\\"a\\""').replace(
+        'Timeout:  5000ms',
+        'Timeout:  9000ms'
+      ),
+    ],
+    [
       'asserted locators',
       toHaveText("locator('p')", 'Expected: "bye"\nReceived: "hello"'),
       toHaveText("locator('h1')", 'Expected: "bye"\nReceived: "hello"'),

@@ -46,7 +46,7 @@ export function errorPattern(error: string): string {
     if (value !== 'none') {
       // Quotes in a regular expression do not delimit a string.
       const text = line.slice(label?.length ?? 0);
-      inString = value === 'labeled' && !text.startsWith('/') && togglesString(text);
+      inString = value === 'labeled' && !/^(?:not )?\//.test(text) && togglesString(text);
       continue;
     }
     kept.push(line);
