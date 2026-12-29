@@ -489,8 +489,8 @@ Failures are in the same group when they have the same project, status, and firs
 Anything else, such as another locator, matcher, or assertion message, starts a new group.
 
 - `count`: failures in the group, one per test and project. The counts can add up to more than `failedCount`, which counts a test once even if it fails in several projects.
-- `distinctErrors`: how many different error texts the group has, including the ignored parts. It is `0` when the failures have no error, such as unexpected passes.
-- `error`: the complete error of one failure in the group. When `distinctErrors` is above 1, other failures have different values. Use `brief` to list them.
+- `distinctErrors` counts unique first error messages, including the parts ignored when grouping. It is `0` when there is no message, as with an unexpected pass. With `count: 36` and `distinctErrors: 1`, all 36 outcomes share the same first message. Additional errors from those attempts are excluded from this count.
+- `error` shows the first error of the example failure. If `distinctErrors` exceeds 1, use a [brief page](#reading-failures-in-pages) to compare the differing values when needed.
 - `exampleId`: the ID of that failure. Pass it as `failureId` with `"detail": "full"` for all its errors and attachments.
 
 Groups are listed from largest to smallest. `groupId` only numbers them within the response.
@@ -505,9 +505,11 @@ A group is not a diagnosis: similar errors can have different causes. Only the e
 
 #### Selecting one failure
 
-When a report has many failures, list them in `brief` detail with `"includeIds": true`, then request full details for one of them.
+If a group already gives you an `exampleId`, pass it directly as `failureId`. For example, to inspect the timeout in the second group above, request `{ "detail": "full", "failureId": "F29-3fa9c1d2" }`. Stop when the evidence answers your question. Without a failure ID or pagination, a full request returns every failure.
 
-1. `{ "includeIds": true }` adds an `id` to every failure:
+If you need to choose a test by title or compare differing values, request a [brief page](#reading-failures-in-pages) with IDs, such as `{ "includeIds": true, "limit": 5 }`. Follow `nextOffset` only if you need more results. The `spec` filter is unavailable on `get_failed_tests`.
+
+1. For a small report with two failed specs, `{ "includeIds": true }` adds an `id` to each project outcome:
 
    ```csv
    failedCount,id,title,file,project,status,error,attachment1

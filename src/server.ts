@@ -519,7 +519,7 @@ export function createServer(options: CreateServerOptions = {}) {
     'get_failed_tests',
     {
       description:
-        'Return tests with an unexpected outcome in the last run, including unexpected passes of test.fail() tests, with the affected projects, error messages, and attachment names. Expected failures, skipped tests, and tests that pass on retry are omitted. When many tests fail, start with detail "groups", or page through them with limit and offset. To investigate one failure of many, list them with includeIds, then pass its id as failureId with detail "full".',
+        'Read unexpected Playwright outcomes as brief CSV by default. For repeated failures, request detail "groups". Compare count (affected test/project pairs) and distinctErrors (unique first error messages). If distinctErrors > 1, one example omits other variants. Similar messages can have different causes. Pass exampleId as failureId with detail "full" for one diagnostic. For titles or differing values, use brief with includeIds and an explicit limit. Pass nextOffset as offset only if more evidence is needed. Avoid unrestricted full lists. The spec filter is unsupported.',
       inputSchema: z.object({
         workingDirectory: workingDirectoryField,
         detail: z
