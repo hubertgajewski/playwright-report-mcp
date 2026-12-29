@@ -46,7 +46,20 @@ describe('get_failed_tests', () => {
     expect(tool.description).toContain('detail "groups"');
     expect(tool.description).toContain('count (affected test/project pairs)');
     expect(tool.description).toContain('distinctErrors (unique first error messages)');
-    expect(tool.description).toContain('If distinctErrors > 1, one example omits other variants');
+    for (const part of [
+      'expected and received values',
+      'diffs',
+      'URL paths',
+      'call log entries after the first',
+      'spacing',
+    ]) {
+      expect(tool.description).toMatch(new RegExp(`Grouping ignores [^.]*${part}`));
+    }
+    expect(tool.description).toContain('no full list is needed to confirm that');
+    expect(tool.description).toContain(
+      'varying (CSV: varyingExpected, varyingReceived, ...) counts the distinct values of each ignored part that differs'
+    );
+    expect(tool.description).toContain('spacing is counted only when no other part differs');
     expect(tool.description).toContain('Similar messages can have different causes');
     expect(tool.description).toContain('Avoid unrestricted full lists');
     expect(tool.description).toMatch(/exampleId.*failureId.*full/);
@@ -521,7 +534,12 @@ describe('get_failed_tests — grouped detail', () => {
 
     const { groups } = await getGroups();
     expect(groups).toHaveLength(1);
-    expect(groups[0]).toMatchObject({ count: 4, distinctErrors: 3, error: errors[0] });
+    expect(groups[0]).toMatchObject({
+      count: 4,
+      distinctErrors: 3,
+      varying: { received: 3 },
+      error: errors[0],
+    });
 
     const example = await getJson({ detail: 'full', failureId: groups[0].exampleId });
     expect(example.tests[0].failures[0].errors).toEqual([errors[0]]);
@@ -529,6 +547,133 @@ describe('get_failed_tests — grouped detail', () => {
     expect(
       tests.map(({ failures }: { failures: Array<{ error: string }> }) => failures[0].error)
     ).toEqual(errors);
+  });
+
+  it.each([10, 258])('shows that only the expected values of %i failures differ', async (count) => {
+    const errors = Array.from({ length: count }, (_, i) =>
+      ASSERTION.replace('current', `revision-${i}`)
+    );
+    writeFailures(errors.map((error) => [['chromium', 'failed', error]]));
+    // The response has one entry per varying part, whatever the size of the group.
+    expect(await getGroups()).toEqual({
+      failedCount: count,
+      groups: [
+        {
+          groupId: 'G1',
+          count,
+          project: 'chromium',
+          status: 'failed',
+          error: errors[0],
+          distinctErrors: count,
+          varying: { expected: count },
+          exampleId: expect.stringMatching(/^F1-[0-9a-f]{8}$/),
+          withAdditionalErrors: 0,
+          missingFirstError: 0,
+        },
+      ],
+    });
+  });
+
+  // The expected responses are those from before `varying` was added.
+  it('changes nothing but the varying parts', async () => {
+    const error = (value: string) => ASSERTION.replace('previous', value);
+    const cell = (value: string) =>
+      `"${error(value).replaceAll('\n', '\\n').replaceAll('"', '""')}"`;
+    writeFailures([
+      [
+        ['chromium', 'failed', error('one')],
+        ['firefox', 'timedOut', TIMEOUT],
+      ],
+      [['chromium', 'failed', error('two')]],
+      [['chromium', 'passed', null]],
+    ]);
+    const read = async (args: Record<string, unknown>) =>
+      (await query(args)).text.replace(/(F\d+)-[0-9a-f]{8}/g, '$1');
+
+    expect(await read({ includeIds: true })).toBe(
+      [
+        'failedCount,id,title,file,project,status,error',
+        `3,F1,test 0,a.spec.ts,chromium,failed,${cell('one')}`,
+        `,F2,test 0,a.spec.ts,firefox,timedOut,${TIMEOUT}`,
+        `,F3,test 1,a.spec.ts,chromium,failed,${cell('two')}`,
+        ',F4,test 2,a.spec.ts,chromium,passed,',
+      ].join('\n')
+    );
+    expect(await read({ detail: 'full' })).toBe(
+      [
+        'failedCount,title,file,project,status,error1',
+        `3,test 0,a.spec.ts,chromium,failed,${cell('one')}`,
+        `,test 0,a.spec.ts,firefox,timedOut,${TIMEOUT}`,
+        `,test 1,a.spec.ts,chromium,failed,${cell('two')}`,
+        ',test 2,a.spec.ts,chromium,passed,',
+      ].join('\n')
+    );
+
+    const group = {
+      groupId: 'G1',
+      count: 2,
+      project: 'chromium',
+      status: 'failed',
+      error: error('one') as string | null,
+      distinctErrors: 2,
+      exampleId: 'F1',
+      withAdditionalErrors: 0,
+      missingFirstError: 0,
+    };
+    const groups = [
+      group,
+      {
+        ...group,
+        ...{ groupId: 'G2', count: 1, project: 'firefox', status: 'timedOut', error: TIMEOUT },
+        ...{ distinctErrors: 1, exampleId: 'F2' },
+      },
+      {
+        ...group,
+        ...{ groupId: 'G3', count: 1, status: 'passed', error: null, distinctErrors: 0 },
+        ...{ exampleId: 'F4', missingFirstError: 1, missingFirstErrorId: 'F4' },
+      },
+    ];
+    const json = JSON.parse(await read({ detail: 'groups', format: 'json' }));
+    for (const entry of json.groups) delete entry.varying;
+    expect(json).toEqual({ failedCount: 3, groups });
+
+    const { header, rows } = readCsv(await read({ detail: 'groups' }));
+    const names = header.filter((name) => !name.startsWith('varying'));
+    expect(names).toEqual([
+      ...['failedCount', 'groupId', 'count', 'project', 'status', 'error', 'distinctErrors'],
+      ...['exampleId', 'withAdditionalErrors', 'missingFirstError', 'missingFirstErrorId'],
+    ]);
+    expect(rows.map((row) => names.map((name) => row[name]))).toEqual(
+      groups.map((entry: Record<string, unknown>, i) =>
+        names.map((name) => {
+          const value = name === 'failedCount' ? (i === 0 ? 3 : null) : (entry[name] ?? null);
+          return typeof value === 'number' ? String(value) : value;
+        })
+      )
+    );
+  });
+
+  it('compares the errors of each group separately', async () => {
+    writeFailures([
+      [
+        ['chromium', 'failed', ASSERTION],
+        ['firefox', 'failed', ASSERTION],
+      ],
+      [
+        ['chromium', 'failed', ASSERTION],
+        ['firefox', 'failed', ASSERTION.replace('previous', 'other')],
+      ],
+      [['chromium', 'passed', null]],
+      [['chromium', 'passed', null]],
+    ]);
+    const { groups } = await getGroups();
+    expect(groups.map(({ project, varying }) => [project, varying])).toEqual([
+      ['chromium', undefined],
+      ['firefox', { received: 2 }],
+      ['chromium', undefined],
+    ]);
+    expect(groups[0]).not.toHaveProperty('varying');
+    expect(groups[2]).not.toHaveProperty('varying');
   });
 
   it('keeps projects and statuses apart and counts one failure per project', async () => {

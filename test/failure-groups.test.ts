@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { errorPattern } from '../src/failure-groups.js';
+import { splitError, varyingParts } from '../src/failure-groups.js';
+
+const errorPattern = (error: string) => splitError(error).pattern;
 
 // Messages as Playwright writes them, without ANSI codes.
 const toBe = (values: string) =>
@@ -17,7 +19,7 @@ const click = (locator: string, log = '') =>
 const goto = (url: string, reason = 'net::ERR_CONNECTION_REFUSED') =>
   `Error: page.goto: ${reason} at ${url}\nCall log:\n  - navigating to "${url}", waiting until "load"\n`;
 
-describe('errorPattern', () => {
+describe('splitError', () => {
   it.each([
     [
       'expected and received values',
@@ -195,5 +197,150 @@ describe('errorPattern', () => {
 
   it('does not take prose that mentions expected values for a value line', () => {
     expect(errorPattern('Expected 1 element, received 0')).toBe('Expected 1 element, received 0');
+  });
+});
+
+describe('varyingParts', () => {
+  const varying = (...errors: string[]) => {
+    // Only errors of one group are compared.
+    expect(new Set(errors.map(errorPattern)).size).toBe(1);
+    return varyingParts(new Set(errors));
+  };
+
+  it.each([
+    [
+      'expected',
+      toBe('Expected: "revision-1"\nReceived: "current"'),
+      toBe('Expected: "revision-2"\nReceived: "current"'),
+    ],
+    [
+      'received',
+      toHaveText("locator('p')", 'Expected string: "bye"\nReceived string: "hello"'),
+      toHaveText("locator('p')", 'Expected string: "bye"\nReceived string: "hi"'),
+    ],
+    [
+      'received',
+      'expect(received).not.toMatch(expected)\n\nExpected pattern: not /"/\nReceived string:      "a\\""',
+      'expect(received).not.toMatch(expected)\n\nExpected pattern: not /"/\nReceived string:      "b\\""',
+    ],
+    [
+      'received',
+      'expect(received).toHaveProperty(path, value)\n\nExpected path: "p"\n\nExpected value: 1\nReceived value: 0',
+      'expect(received).toHaveProperty(path, value)\n\nExpected path: "p"\nReceived path: []\n\nExpected value: 1\nReceived value: {}',
+    ],
+    [
+      'received',
+      'Error: expect(received).rejects.toThrow()\n\nResolved to value: 3',
+      'Error: expect(received).rejects.toThrow()\n\nResolved to value: 4',
+    ],
+    [
+      'received',
+      toContain('Expected substring: "zz"\nReceived string:    "a\nError: one\nExpected: 1"'),
+      toContain('Expected substring: "zz"\nReceived string:    "a\nError: one\nExpected: 2"'),
+    ],
+    [
+      'diff',
+      toBe('- Expected  - 1\n+ Received  + 1\n\n- a\n+ b'),
+      toBe('- Expected  - 1\n+ Received  + 1\n\n- a\n+ c'),
+    ],
+    [
+      'diff',
+      toBe('- Expected  - 2\n+ Received  + 2\n\n- x\n- y\n+ a\n+ b'),
+      toBe('- Expected  - 2\n+ Received  + 2\n\n- x\n- y\n+ a\r\n+ b'),
+    ],
+    [
+      'received',
+      toContain('Expected substring: "zz"\nReceived string:    "a\nb"'),
+      toContain('Expected substring: "zz"\nReceived string:    "a\r\nb"'),
+    ],
+    [
+      'callLog',
+      click("locator('p')", '    - unexpected value "a\nb"\n'),
+      click("locator('p')", '    - unexpected value "a\r\nb"\n'),
+    ],
+    ['urls', goto('http://a.test/x').split('\n')[0], goto('http://a.test/y').split('\n')[0]],
+    [
+      'callLog',
+      click("locator('p')", '    - waiting for http://a.test/x\n'),
+      click("locator('p')", '    - waiting for http://a.test/y\n'),
+    ],
+    ['callLog', click("locator('p')", '    - retrying\n'), click("locator('p')")],
+    ['spacing', 'Error: a b', 'Error: a  b'],
+    [
+      'spacing',
+      toBe('Expected: 1\nReceived: 2'),
+      toBe('Expected: 1\nReceived: 2').replaceAll('\n', '\r\n'),
+    ],
+    ['spacing', toBe('Expected: 1\nReceived: 2'), toBe('Expected:   1\nReceived: 2\n')],
+  ])('reports only %s', (part, a, b) => {
+    expect(varying(a, b)).toEqual({ [part]: 2 });
+  });
+
+  it('counts the distinct values of each part', () => {
+    const errors = Array.from({ length: 10 }, (_, i) =>
+      toBe(`Expected: ${i}\nReceived: ${i % 2 === 0 ? '"even"' : '"odd"'}`)
+    );
+    expect(varying(...errors)).toEqual({ expected: 10, received: 2 });
+  });
+
+  it('counts a part that some errors leave out as another value', () => {
+    expect(
+      varying(
+        toBe('Expected: "a"\nReceived: "b"'),
+        toBe('- Expected  - 1\n+ Received  + 1\n\n- a\n+ b')
+      )
+    ).toEqual({ expected: 2, received: 2, diff: 2 });
+  });
+
+  const DIFF = '- Expected  - 2\n+ Received  + 2\n\n- x\n- y\n+ a\n+ b';
+  const LOG = '    - retrying\n    - done';
+
+  it.each([
+    ['a space after a diff', 'diff', toBe(DIFF), toBe(`${DIFF} `)],
+    ['a tab after a diff', 'diff', toBe(DIFF), toBe(`${DIFF}\t`)],
+    ['a space before the next section', 'diff', toBe(`${DIFF}\n\n`), toBe(`${DIFF} \n\n`)],
+    ['a carriage return after a diff', 'diff', toBe(DIFF), toBe(`${DIFF}\r`)],
+    ['blank lines after a diff', 'spacing', toBe(DIFF), toBe(`${DIFF}\n \r\n`)],
+    ['the line break before a diff', 'spacing', toBe(DIFF), toBe(`\r\n${DIFF}`)],
+    [
+      'the line break before a retry',
+      'spacing',
+      click("locator('p')", LOG),
+      click("locator('p')", LOG).replace(`\n${LOG}`, `\r\n${LOG}`),
+    ],
+  ])('attributes %s to %s', (_, part, a, b) => {
+    expect(varying(a, b)).toEqual({ [part]: 2 });
+  });
+
+  it('does not report a diff for the line break before it when another part varies', () => {
+    const values = (expected: number, lineBreak: string) =>
+      toBe(`Expected: ${expected}${lineBreak}${DIFF}`);
+    expect(varying(values(1, '\n'), values(2, '\r\n'))).toEqual({ expected: 2 });
+  });
+
+  it('reports a space after a diff when another part varies', () => {
+    expect(varying(toBe(`Expected: 1\n${DIFF}`), toBe(`Expected: 2\n${DIFF} `))).toEqual({
+      expected: 2,
+      diff: 2,
+    });
+  });
+
+  it('reports line endings in one value when another value also differs', () => {
+    expect(
+      varying(
+        toContain('Expected substring: "y"\nReceived string:    "a\nb"'),
+        toContain('Expected substring: "z"\nReceived string:    "a\r\nb"')
+      )
+    ).toEqual({ expected: 2, received: 2 });
+  });
+
+  it('ignores label padding when a value differs', () => {
+    expect(varying(toBe('Expected: 1\nReceived: 2'), toBe('Expected:  1\nReceived:  3'))).toEqual({
+      received: 2,
+    });
+  });
+
+  it.each([[[]], [['']], [['Error: a']]])('reports nothing for %j', (errors) => {
+    expect(varyingParts(new Set(errors))).toBeUndefined();
   });
 });

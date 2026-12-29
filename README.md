@@ -187,19 +187,19 @@ Decode the escapes in one left-to-right pass, not one replacement after another.
 
 Lists become numbered columns, as many as the longest list in the response needs: `error1`, `error2`, and so on. Columns without a value in any record are left out, so a missing column means the same as an empty cell. Read columns by name, since they vary between responses. The table lists all possible columns in order. A response with more than a million cells (rows × columns) returns an error that asks for `"format": "json"` instead.
 
-| Tool and detail                                      | One row per               | Columns                                                                                                                                                                                                               |
-| ---------------------------------------------------- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run_tests` `summary`                                | run                       | `exitCode`, `expected`, `unexpected`, `flaky`, `skipped`, `runDuration`                                                                                                                                               |
-| `run_tests` `failures`                               | unexpected or flaky test  | `summary` columns, `title`, `file`, `line`, `project`, `status`, `retries`, `error`                                                                                                                                   |
-| `run_tests` `full`                                   | test and project          | `summary` columns, `title`, `file`, `ok`, `project`, `status`, `duration`, `error1`…                                                                                                                                  |
-| `get_run_status`, background `run_tests`: `progress` | run                       | `runId`, `state`, `elapsedMs`, `current`, `total`, `exitCode`, `signal`, `error`, `expected`, `unexpected`, `flaky`, `skipped`, `runDuration`                                                                         |
-| `get_run_status`, background `run_tests`: `full`     | run                       | `progress` columns, `tracking`, `pid`, `startedAt`, `completedAt`, `timeoutMs`, `executable`, `arg1`…, `cwd`, `envKey1`…, `resultsPath`, `resultsExists`, `resultsMtimeMs`, `resultsSize`, `resultsUpdatedAfterStart` |
-| `get_failed_tests` `brief`                           | affected test and project | `failedCount`, `total`, `offset`, `limit`, `nextOffset`, `id`, `title`, `file`, `project`, `status`, `error`, `attachment1`…                                                                                          |
-| `get_failed_tests` `full`                            | affected test and project | `failedCount`, `total`, `offset`, `limit`, `nextOffset`, `id`, `title`, `file`, `project`, `status`, `error1`…, `attachment1`, `attachmentPath1`…                                                                     |
-| `get_failed_tests` `groups`                          | group of similar failures | `failedCount`, `groupId`, `count`, `project`, `status`, `error`, `distinctErrors`, `exampleId`, `withAdditionalErrors`, `additionalErrorId`, `missingFirstError`, `missingFirstErrorId`                               |
-| `get_test_attachment`                                | attachment                | `testTitle`, `project`, `file`, `attachmentName`, `content`                                                                                                                                                           |
-| `list_tests` `brief`                                 | test                      | `count`, `title`, `file`, `suite1`…, `tag1`…                                                                                                                                                                          |
-| `list_tests` `full`                                  | test and project          | `count`, `logicalTestCount`, `fileCount`, `project`, `file`, `line`, `column`, `specFile`, `title`, `suite1`…, `tag1`…                                                                                                |
+| Tool and detail                                      | One row per               | Columns                                                                                                                                                                                                                                                                                         |
+| ---------------------------------------------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run_tests` `summary`                                | run                       | `exitCode`, `expected`, `unexpected`, `flaky`, `skipped`, `runDuration`                                                                                                                                                                                                                         |
+| `run_tests` `failures`                               | unexpected or flaky test  | `summary` columns, `title`, `file`, `line`, `project`, `status`, `retries`, `error`                                                                                                                                                                                                             |
+| `run_tests` `full`                                   | test and project          | `summary` columns, `title`, `file`, `ok`, `project`, `status`, `duration`, `error1`…                                                                                                                                                                                                            |
+| `get_run_status`, background `run_tests`: `progress` | run                       | `runId`, `state`, `elapsedMs`, `current`, `total`, `exitCode`, `signal`, `error`, `expected`, `unexpected`, `flaky`, `skipped`, `runDuration`                                                                                                                                                   |
+| `get_run_status`, background `run_tests`: `full`     | run                       | `progress` columns, `tracking`, `pid`, `startedAt`, `completedAt`, `timeoutMs`, `executable`, `arg1`…, `cwd`, `envKey1`…, `resultsPath`, `resultsExists`, `resultsMtimeMs`, `resultsSize`, `resultsUpdatedAfterStart`                                                                           |
+| `get_failed_tests` `brief`                           | affected test and project | `failedCount`, `total`, `offset`, `limit`, `nextOffset`, `id`, `title`, `file`, `project`, `status`, `error`, `attachment1`…                                                                                                                                                                    |
+| `get_failed_tests` `full`                            | affected test and project | `failedCount`, `total`, `offset`, `limit`, `nextOffset`, `id`, `title`, `file`, `project`, `status`, `error1`…, `attachment1`, `attachmentPath1`…                                                                                                                                               |
+| `get_failed_tests` `groups`                          | group of similar failures | `failedCount`, `groupId`, `count`, `project`, `status`, `error`, `distinctErrors`, `varyingExpected`, `varyingReceived`, `varyingDiff`, `varyingUrls`, `varyingCallLog`, `varyingSpacing`, `exampleId`, `withAdditionalErrors`, `additionalErrorId`, `missingFirstError`, `missingFirstErrorId` |
+| `get_test_attachment`                                | attachment                | `testTitle`, `project`, `file`, `attachmentName`, `content`                                                                                                                                                                                                                                     |
+| `list_tests` `brief`                                 | test                      | `count`, `title`, `file`, `suite1`…, `tag1`…                                                                                                                                                                                                                                                    |
+| `list_tests` `full`                                  | test and project          | `count`, `logicalTestCount`, `fileCount`, `project`, `file`, `line`, `column`, `specFile`, `title`, `suite1`…, `tag1`…                                                                                                                                                                          |
 
 - `expected`, `unexpected`, `flaky`, `skipped`, and `runDuration` are the JSON `stats` (`runDuration` is `stats.duration`).
 - `exitCode`, the stats, `failedCount`, `total`, `offset`, `limit`, `nextOffset`, `count`, `logicalTestCount`, and `fileCount` describe the whole response. They are filled on the first row only and empty on the rows after it. The exception is `count` in `get_failed_tests` `groups`, which belongs to each group. When nothing matches, the response has only these columns and one row.
@@ -495,7 +495,8 @@ Anything else, such as another locator, matcher, or assertion message, starts a 
 
 - `count`: failures in the group, one per test and project. The counts can add up to more than `failedCount`, which counts a test once even if it fails in several projects.
 - `distinctErrors` counts unique first error messages, including the parts ignored when grouping. It is `0` when there is no message, as with an unexpected pass. With `count: 36` and `distinctErrors: 1`, all 36 outcomes share the same first message. Additional errors are excluded; `withAdditionalErrors` counts the failures that have them.
-- `error` shows the first error of the example failure. If `distinctErrors` exceeds 1, use a [brief page](#reading-failures-in-pages) to compare the differing values when needed.
+- `varying` shows which of the ignored parts differ, with the number of distinct values of each. See [Values that differ within a group](#values-that-differ-within-a-group).
+- `error` shows the first error of the example failure.
 - `exampleId`: the ID of that failure. Pass it as `failureId` with `"detail": "full"` for all its errors and attachments.
 - `withAdditionalErrors`: failures with more than one error in the final attempt. `additionalErrorId` is the ID of the first one.
 - `missingFirstError`: failures without a first error, as with an unexpected pass. An empty message is not missing. `missingFirstErrorId` is the ID of the first one.
@@ -512,7 +513,28 @@ A group is not a diagnosis: similar errors can have different causes. Only the e
 | 258 failures, each with other values |         18,058 |              76 |     99.6% |
 | 8 unrelated failures                 |          1,128 |           1,006 |     10.8% |
 
-These figures leave out the counts and IDs of additional and missing errors. Their cost grows with the number of groups and IDs, and is higher in JSON.
+These figures leave out `varying` and the counts and IDs of additional and missing errors. Their cost grows with the number of groups, varying parts, and IDs, and is higher in JSON.
+
+##### Values that differ within a group
+
+`varying` is present when `distinctErrors` exceeds `1`. For example, 258 failures that each expect another revision, but all receive the same value, have:
+
+```json
+{ "count": 258, "distinctErrors": 258, "varying": { "expected": 258 } }
+```
+
+A part that is not listed is the same in every failure, except that `spacing` is listed only when no other part differs. You do not need the full list to confirm that the rest of the messages match. To see the values themselves, use a [brief page](#reading-failures-in-pages).
+
+| Part       | CSV column        | What differs                                                             |
+| ---------- | ----------------- | ------------------------------------------------------------------------ |
+| `expected` | `varyingExpected` | values on `Expected` lines                                               |
+| `received` | `varyingReceived` | values on `Received`, `Resolved to value`, and `Rejected to value` lines |
+| `diff`     | `varyingDiff`     | expected and received values printed as a diff                           |
+| `urls`     | `varyingUrls`     | URL paths, queries, and fragments outside the other parts                |
+| `callLog`  | `varyingCallLog`  | call log entries after the first                                         |
+| `spacing`  | `varyingSpacing`  | only spacing or the order of lines                                       |
+
+If only some of the messages have a part, its absence counts as one more value. The parts are read from the message text, so a difference in an unusual message can be listed under the wrong part.
 
 #### Selecting one failure
 
