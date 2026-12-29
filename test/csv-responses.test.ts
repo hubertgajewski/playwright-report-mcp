@@ -327,6 +327,22 @@ describe('CSV responses carry the same data as JSON', () => {
     });
   });
 
+  /** Rebuilds the JSON response, which leaves out exception IDs that have no value. */
+  function readGroups(rows: CsvRow[]) {
+    return {
+      failedCount: number(rows[0].failedCount),
+      groups: rows.map(({ failedCount: _, additionalErrorId, missingFirstErrorId, ...group }) => ({
+        ...group,
+        count: number(group.count),
+        distinctErrors: number(group.distinctErrors),
+        withAdditionalErrors: number(group.withAdditionalErrors),
+        missingFirstError: number(group.missingFirstError),
+        ...(additionalErrorId ? { additionalErrorId } : {}),
+        ...(missingFirstErrorId ? { missingFirstErrorId } : {}),
+      })),
+    };
+  }
+
   describe('get_failed_tests', () => {
     it.each(['brief', 'full'] as const)('%s', async (detail) => {
       const { header, rows, json } = await both('get_failed_tests', { detail });
@@ -389,18 +405,36 @@ describe('CSV responses carry the same data as JSON', () => {
       const { header, rows, json } = await both('get_failed_tests', { detail: 'groups' });
       expect(header).toEqual([
         ...['failedCount', 'groupId', 'count', 'project', 'status'],
-        ...['error', 'distinctErrors', 'exampleId'],
+        ...['error', 'distinctErrors', 'exampleId', 'withAdditionalErrors', 'additionalErrorId'],
+        ...['missingFirstError', 'missingFirstErrorId'],
       ]);
       expectFirstRowOnly(rows, ['failedCount']);
-      expect({
-        failedCount: number(rows[0].failedCount),
-        groups: rows.map(({ failedCount: _, count, distinctErrors, ...group }) => ({
-          ...group,
-          count: number(count),
-          distinctErrors: number(distinctErrors),
-        })),
-      }).toEqual(json);
-      expect(json.groups[0]).toMatchObject({ project: 'Chromium', error: TRICKY_ERROR });
+      expect(readGroups(rows)).toEqual(json);
+      expect(json.groups[0]).toMatchObject({
+        project: 'Chromium',
+        error: TRICKY_ERROR,
+        withAdditionalErrors: 1,
+        additionalErrorId: json.groups[0].exampleId,
+      });
+      // The other groups leave the cell empty, and JSON leaves the field out.
+      expect(rows.slice(1).map((row) => row.additionalErrorId)).toEqual(
+        rows.slice(1).map(() => null)
+      );
+      expect(json.groups[1]).not.toHaveProperty('additionalErrorId');
+    });
+
+    it('groups without exceptions have no exception ID columns', async () => {
+      const test = (projectName: string) => ({
+        projectName,
+        status: 'unexpected',
+        results: [attempt('failed', ['only'])],
+      });
+      const specs = [spec('fails', 1, [test('Chromium'), test('Firefox')])];
+      writeCustomReport({ ...REPORT, suites: [{ ...REPORT.suites[0], specs }] });
+      const { header, rows, json } = await both('get_failed_tests', { detail: 'groups' });
+      expect(header.slice(-3)).toEqual(['exampleId', 'withAdditionalErrors', 'missingFirstError']);
+      expect(rows).toHaveLength(2);
+      expect(readGroups(rows)).toEqual(json);
     });
 
     it('groups without failures', async () => {

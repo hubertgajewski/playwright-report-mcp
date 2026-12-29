@@ -196,7 +196,7 @@ Lists become numbered columns, as many as the longest list in the response needs
 | `get_run_status`, background `run_tests`: `full`     | run                       | `progress` columns, `tracking`, `pid`, `startedAt`, `completedAt`, `timeoutMs`, `executable`, `arg1`…, `cwd`, `envKey1`…, `resultsPath`, `resultsExists`, `resultsMtimeMs`, `resultsSize`, `resultsUpdatedAfterStart` |
 | `get_failed_tests` `brief`                           | affected test and project | `failedCount`, `total`, `offset`, `limit`, `nextOffset`, `id`, `title`, `file`, `project`, `status`, `error`, `attachment1`…                                                                                          |
 | `get_failed_tests` `full`                            | affected test and project | `failedCount`, `total`, `offset`, `limit`, `nextOffset`, `id`, `title`, `file`, `project`, `status`, `error1`…, `attachment1`, `attachmentPath1`…                                                                     |
-| `get_failed_tests` `groups`                          | group of similar failures | `failedCount`, `groupId`, `count`, `project`, `status`, `error`, `distinctErrors`, `exampleId`                                                                                                                        |
+| `get_failed_tests` `groups`                          | group of similar failures | `failedCount`, `groupId`, `count`, `project`, `status`, `error`, `distinctErrors`, `exampleId`, `withAdditionalErrors`, `additionalErrorId`, `missingFirstError`, `missingFirstErrorId`                               |
 | `get_test_attachment`                                | attachment                | `testTitle`, `project`, `file`, `attachmentName`, `content`                                                                                                                                                           |
 | `list_tests` `brief`                                 | test                      | `count`, `title`, `file`, `suite1`…, `tag1`…                                                                                                                                                                          |
 | `list_tests` `full`                                  | test and project          | `count`, `logicalTestCount`, `fileCount`, `project`, `file`, `line`, `column`, `specFile`, `title`, `suite1`…, `tag1`…                                                                                                |
@@ -464,7 +464,10 @@ When many tests fail, start with `"detail": "groups"` to see which errors repeat
       "status": "failed",
       "error": "Error: Shared release\n\nexpect(received).toBe(expected) // Object.is equality\n\nExpected: \"current\"\nReceived: \"previous\"",
       "distinctErrors": 1,
-      "exampleId": "F1-3fa9c1d2"
+      "exampleId": "F1-3fa9c1d2",
+      "withAdditionalErrors": 1,
+      "additionalErrorId": "F84-3fa9c1d2",
+      "missingFirstError": 0
     },
     {
       "groupId": "G2",
@@ -473,7 +476,9 @@ When many tests fail, start with `"detail": "groups"` to see which errors repeat
       "status": "timedOut",
       "error": "Test timeout of 90000ms exceeded.",
       "distinctErrors": 1,
-      "exampleId": "F29-3fa9c1d2"
+      "exampleId": "F29-3fa9c1d2",
+      "withAdditionalErrors": 0,
+      "missingFirstError": 0
     }
   ]
 }
@@ -489,9 +494,13 @@ Failures are in the same group when they have the same project, status, and firs
 Anything else, such as another locator, matcher, or assertion message, starts a new group.
 
 - `count`: failures in the group, one per test and project. The counts can add up to more than `failedCount`, which counts a test once even if it fails in several projects.
-- `distinctErrors` counts unique first error messages, including the parts ignored when grouping. It is `0` when there is no message, as with an unexpected pass. With `count: 36` and `distinctErrors: 1`, all 36 outcomes share the same first message. Additional errors from those attempts are excluded from this count.
+- `distinctErrors` counts unique first error messages, including the parts ignored when grouping. It is `0` when there is no message, as with an unexpected pass. With `count: 36` and `distinctErrors: 1`, all 36 outcomes share the same first message. Additional errors are excluded; `withAdditionalErrors` counts the failures that have them.
 - `error` shows the first error of the example failure. If `distinctErrors` exceeds 1, use a [brief page](#reading-failures-in-pages) to compare the differing values when needed.
 - `exampleId`: the ID of that failure. Pass it as `failureId` with `"detail": "full"` for all its errors and attachments.
+- `withAdditionalErrors`: failures with more than one error in the final attempt. `additionalErrorId` is the ID of the first one.
+- `missingFirstError`: failures without a first error, as with an unexpected pass. An empty message is not missing. `missingFirstErrorId` is the ID of the first one.
+
+A failure can count towards both. Each ID is present only when its counter is above `0`, and works as a `failureId`. It identifies one failure, so when the counter is higher, the others can have different errors.
 
 Groups are listed from largest to smallest. `groupId` only numbers them within the response.
 
@@ -503,9 +512,11 @@ A group is not a diagnosis: similar errors can have different causes. Only the e
 | 258 failures, each with other values |         18,058 |              76 |     99.6% |
 | 8 unrelated failures                 |          1,128 |           1,006 |     10.8% |
 
+These figures leave out the counts and IDs of additional and missing errors. Their cost grows with the number of groups and IDs, and is higher in JSON.
+
 #### Selecting one failure
 
-If a group already gives you an `exampleId`, pass it directly as `failureId`. For example, to inspect the timeout in the second group above, request `{ "detail": "full", "failureId": "F29-3fa9c1d2" }`. Stop when the evidence answers your question. Without a failure ID or pagination, a full request returns every failure.
+If a group already gives you an `exampleId`, pass it directly as `failureId`. For example, to inspect the timeout in the second group above, request `{ "detail": "full", "failureId": "F29-3fa9c1d2" }`. To see the additional error hidden among the 129 failures of the first group, use its `additionalErrorId`, `F84-3fa9c1d2`. Stop when the evidence answers your question. Without a failure ID or pagination, a full request returns every failure.
 
 If you need to choose a test by title or compare differing values, request a [brief page](#reading-failures-in-pages) with IDs, such as `{ "includeIds": true, "limit": 5 }`. Follow `nextOffset` only if you need more results. The `spec` filter is unavailable on `get_failed_tests`.
 

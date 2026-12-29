@@ -1,4 +1,4 @@
-import { resultErrorText, type collectFailedSpecs } from './results.js';
+import { resultErrorText, resultErrorTexts, type collectFailedSpecs } from './results.js';
 
 // Starts an assertion's own text; a custom message comes before it. Older Playwright versions add the timeout.
 const ASSERTION_START = /^(?:Error: )?(?:Timed out \d+ms waiting for )?expect\(\w+\)\.\w/;
@@ -60,6 +60,7 @@ export function errorPattern(error: string): string {
 /**
  * One group per project, status and error pattern, largest first and otherwise in report
  * order. `error` is the complete first error of the group's first failure, `exampleId`.
+ * `additionalErrorId` and `missingFirstErrorId` are the first failures their counters include.
  */
 export function groupFailures(specs: ReturnType<typeof collectFailedSpecs>) {
   const groups = new Map<
@@ -71,6 +72,10 @@ export function groupFailures(specs: ReturnType<typeof collectFailedSpecs>) {
       error: string | null;
       errors: Set<string>;
       exampleId: string;
+      withAdditionalErrors: number;
+      additionalErrorId?: string;
+      missingFirstError: number;
+      missingFirstErrorId?: string;
     }
   >();
   for (const { id, project, last } of specs.flatMap(({ failures }) => failures)) {
@@ -79,21 +84,43 @@ export function groupFailures(specs: ReturnType<typeof collectFailedSpecs>) {
     const key = JSON.stringify([project, status, error === null ? null : errorPattern(error)]);
     let group = groups.get(key);
     if (!group) {
-      group = { count: 0, project, status, error, errors: new Set(), exampleId: id };
+      group = {
+        count: 0,
+        project,
+        status,
+        error,
+        errors: new Set(),
+        exampleId: id,
+        withAdditionalErrors: 0,
+        missingFirstError: 0,
+      };
       groups.set(key, group);
     }
     group.count++;
-    if (error !== null) group.errors.add(error);
+    if (error === null) {
+      group.missingFirstError++;
+      group.missingFirstErrorId ??= id;
+    } else {
+      group.errors.add(error);
+    }
+    if (resultErrorTexts(last).length > 1) {
+      group.withAdditionalErrors++;
+      group.additionalErrorId ??= id;
+    }
   }
   return [...groups.values()]
     .sort((a, b) => b.count - a.count)
-    .map(({ count, project, status, error, errors, exampleId }, index) => ({
+    .map((group, index) => ({
       groupId: `G${index + 1}`,
-      count,
-      project,
-      status,
-      error,
-      distinctErrors: errors.size,
-      exampleId,
+      count: group.count,
+      project: group.project,
+      status: group.status,
+      error: group.error,
+      distinctErrors: group.errors.size,
+      exampleId: group.exampleId,
+      withAdditionalErrors: group.withAdditionalErrors,
+      additionalErrorId: group.additionalErrorId,
+      missingFirstError: group.missingFirstError,
+      missingFirstErrorId: group.missingFirstErrorId,
     }));
 }
