@@ -224,6 +224,10 @@ export function failureGroupsCsv({ failedCount, groups }: FailureGroupsResponse)
       { name: 'error', value: (row) => row.error },
       { name: 'distinctErrors', value: (row) => row.distinctErrors },
       { name: 'exampleId', value: (row) => row.exampleId },
+      { name: 'withAdditionalErrors', value: (row) => row.withAdditionalErrors },
+      { name: 'additionalErrorId', value: (row) => row.additionalErrorId },
+      { name: 'missingFirstError', value: (row) => row.missingFirstError },
+      { name: 'missingFirstErrorId', value: (row) => row.missingFirstErrorId },
     ],
     orBlankRow(groups)
   );

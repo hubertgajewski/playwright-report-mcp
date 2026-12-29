@@ -522,6 +522,7 @@ describe.skipIf(SKIP)('MCP server e2e — fixture Playwright project', () => {
       const group = groups.find(({ error }) => error?.includes('expect(received).toBe(expected)'));
       assert.isDefined(group);
       expect(group.count).toBeGreaterThan(0);
+      expect(group).toMatchObject({ withAdditionalErrors: 0, missingFirstError: 0 });
 
       const { tests } = await getFailed({ detail: 'full', failureId: group.exampleId });
       expect(tests).toMatchObject([{ failures: [{ id: group.exampleId }] }]);

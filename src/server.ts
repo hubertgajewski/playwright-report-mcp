@@ -519,14 +519,14 @@ export function createServer(options: CreateServerOptions = {}) {
     'get_failed_tests',
     {
       description:
-        'Read unexpected Playwright outcomes as brief CSV by default. For repeated failures, request detail "groups". Compare count (affected test/project pairs) and distinctErrors (unique first error messages). If distinctErrors > 1, one example omits other variants. Similar messages can have different causes. Pass exampleId as failureId with detail "full" for one diagnostic. For titles or differing values, use brief with includeIds and an explicit limit. Pass nextOffset as offset only if more evidence is needed. Avoid unrestricted full lists. The spec filter is unsupported.',
+        'Read unexpected Playwright outcomes as brief CSV by default. For repeated failures, request detail "groups". Compare count (affected test/project pairs) and distinctErrors (unique first error messages). If distinctErrors > 1, one example omits other variants. withAdditionalErrors counts outcomes with more than one error, missingFirstError those without a first error; additionalErrorId and missingFirstErrorId each identify only the first such outcome, so others may need investigation. Similar messages can have different causes. Pass exampleId, additionalErrorId, or missingFirstErrorId as failureId with detail "full" for one diagnostic. For titles or differing values, use brief with includeIds and an explicit limit. Pass nextOffset as offset only if more evidence is needed. Avoid unrestricted full lists. The spec filter is unsupported.',
       inputSchema: z.object({
         workingDirectory: workingDirectoryField,
         detail: z
           .enum(['brief', 'full', 'groups'])
           .default('brief')
           .describe(
-            '"brief" (default) returns the first error and attachment names. "full" returns every final-attempt error, plus available attachment paths. "groups" returns one entry per project, status, and similar first error, with its failure count, one example error, the number of distinct errors, and an exampleId to pass as failureId; similar errors can have different causes. Errors are plain text without ANSI codes.'
+            '"brief" (default) returns the first error and attachment names. "full" returns every final-attempt error, plus available attachment paths. "groups" returns one entry per project, status, and similar first error, with its failure count, one example error, the number of distinct errors, an exampleId to pass as failureId, and counts of failures with additional or missing errors, each with the ID of the first one; similar errors can have different causes. Errors are plain text without ANSI codes.'
           ),
         includeIds: z
           .boolean()

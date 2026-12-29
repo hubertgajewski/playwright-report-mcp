@@ -50,6 +50,12 @@ describe('get_failed_tests', () => {
     expect(tool.description).toContain('Similar messages can have different causes');
     expect(tool.description).toContain('Avoid unrestricted full lists');
     expect(tool.description).toMatch(/exampleId.*failureId.*full/);
+    expect(tool.description).toContain(
+      'withAdditionalErrors counts outcomes with more than one error'
+    );
+    expect(tool.description).toContain('missingFirstError those without a first error');
+    expect(tool.description).toContain('each identify only the first such outcome');
+    expect(tool.description).toMatch(/additionalErrorId, or missingFirstErrorId as failureId/);
     expect(tool.description).toMatch(/includeIds.*limit.*nextOffset.*offset/);
     expect(tool.description).toContain('spec filter is unsupported');
     expect(tool.inputSchema.properties?.detail).toMatchObject({ default: 'brief' });
@@ -487,6 +493,8 @@ describe('get_failed_tests — grouped detail', () => {
           error: ASSERTION,
           distinctErrors: 1,
           exampleId: expect.stringMatching(/^F2-[0-9a-f]{8}$/),
+          withAdditionalErrors: 0,
+          missingFirstError: 0,
         },
         {
           groupId: 'G2',
@@ -496,6 +504,8 @@ describe('get_failed_tests — grouped detail', () => {
           error: TIMEOUT,
           distinctErrors: 1,
           exampleId: expect.stringMatching(/^F1-[0-9a-f]{8}$/),
+          withAdditionalErrors: 0,
+          missingFirstError: 0,
         },
       ],
     });
@@ -565,6 +575,189 @@ describe('get_failed_tests — grouped detail', () => {
       isError: true,
       text: 'ERROR: failureId cannot be combined with detail "groups". Use detail "brief" or "full" to return one failure.',
     });
+  });
+});
+
+describe('get_failed_tests — exceptions in groups', () => {
+  type Attempt = { status: string; error?: { message: string }; errors?: { message: string }[] };
+  type Test = { project?: string; outcome?: string; attempts: Attempt[] };
+
+  /** An attempt whose primary error is the first message, as Playwright reports it. */
+  const attempt = (messages: string[], status = 'failed'): Attempt => ({
+    status,
+    ...(messages.length > 0
+      ? { error: { message: messages[0] }, errors: messages.map((message) => ({ message })) }
+      : {}),
+  });
+  /** An attempt with errors but no primary one. */
+  const withoutPrimary = (messages: string[]): Attempt => ({
+    status: 'failed',
+    errors: messages.map((message) => ({ message })),
+  });
+  const failing = (...messages: string[]): Test[] => [{ attempts: [attempt(messages)] }];
+
+  function writeSpecs(specs: Test[][], duration = 1) {
+    writeCustomReport({
+      suites: [
+        {
+          title: 'a.spec.ts',
+          file: 'a.spec.ts',
+          specs: specs.map((tests, i) => ({
+            title: `test ${i + 1}`,
+            file: 'a.spec.ts',
+            line: i + 1,
+            ok: false,
+            tests: tests.map(({ project = 'chromium', outcome = 'unexpected', attempts }) => ({
+              projectName: project,
+              status: outcome,
+              results: attempts.map((result) => ({ ...result, duration: 1 })),
+            })),
+          })),
+        },
+      ],
+      stats: { expected: 0, unexpected: specs.length, skipped: 0, duration },
+    });
+  }
+
+  const getGroups = async (): Promise<FailureGroupsResponse['groups']> =>
+    (await getJson({ detail: 'groups' })).groups;
+
+  /** The number an ID gives to its outcome in report order. */
+  const position = (id: string | undefined) => Number(/^F(\d+)-[0-9a-f]{8}$/.exec(id ?? '')?.[1]);
+
+  afterEach(() => writeDefaultReport());
+
+  it('finds the only failure of 257 with an additional error', async () => {
+    writeSpecs(
+      Array.from({ length: 257 }, (_, i) =>
+        i === 182 ? failing('shared', 'only here') : failing('shared')
+      )
+    );
+    const groups = await getGroups();
+    expect(groups).toHaveLength(1);
+    const [group] = groups;
+    expect(group).toMatchObject({
+      count: 257,
+      distinctErrors: 1,
+      withAdditionalErrors: 1,
+      missingFirstError: 0,
+    });
+    expect(position(group.exampleId)).toBe(1);
+    expect(position(group.additionalErrorId)).toBe(183);
+    expect(group).not.toHaveProperty('missingFirstErrorId');
+
+    const { failedCount, tests } = await getJson({
+      detail: 'full',
+      failureId: group.additionalErrorId,
+    });
+    expect(failedCount).toBe(257);
+    expect(tests).toMatchObject([
+      {
+        title: 'test 183',
+        failures: [{ id: group.additionalErrorId, errors: ['shared', 'only here'] }],
+      },
+    ]);
+    expect(tests[0].failures).toHaveLength(1);
+  });
+
+  it('counts outcomes, not errors, and identifies the first one', async () => {
+    writeSpecs([
+      failing('a'),
+      failing('a', 'b'),
+      failing('a', 'b', 'c'),
+      failing('a', 'b', 'c', 'd'),
+    ]);
+    const [group] = await getGroups();
+    expect(group).toMatchObject({ count: 4, withAdditionalErrors: 3 });
+    expect(position(group.additionalErrorId)).toBe(2);
+  });
+
+  it('counts missing first errors, but not empty ones', async () => {
+    const passing = (...messages: string[]): Test[] => [
+      { attempts: [attempt(messages, 'passed')] },
+    ];
+    writeSpecs([passing(''), passing(), passing(), passing(), [{ attempts: [] }]]);
+    const groups = await getGroups();
+    expect(groups).toMatchObject([
+      { count: 3, status: 'passed', error: null, distinctErrors: 0, missingFirstError: 3 },
+      { count: 1, status: 'passed', error: '', distinctErrors: 1, missingFirstError: 0 },
+      { count: 1, status: 'unknown', error: null, distinctErrors: 0, missingFirstError: 1 },
+    ]);
+    expect(groups.map(({ missingFirstErrorId }) => position(missingFirstErrorId))).toEqual([
+      2,
+      NaN,
+      5,
+    ]);
+    expect(groups.map(({ withAdditionalErrors }) => withAdditionalErrors)).toEqual([0, 0, 0]);
+
+    const failureId = groups[0].missingFirstErrorId;
+    const selected = { id: failureId, project: 'chromium', status: 'passed', attachments: [] };
+    expect((await getJson({ failureId })).tests).toEqual([
+      { title: 'test 2', file: 'a.spec.ts', failures: [{ ...selected, error: null }] },
+    ]);
+    expect((await getJson({ detail: 'full', failureId })).tests).toEqual([
+      { title: 'test 2', file: 'a.spec.ts', failures: [{ ...selected, errors: [] }] },
+    ]);
+  });
+
+  it('counts an outcome with both exceptions twice', async () => {
+    writeSpecs([
+      [{ attempts: [withoutPrimary(['one'])] }],
+      [{ attempts: [withoutPrimary(['one', 'two'])] }],
+    ]);
+    const [group] = await getGroups();
+    expect(group).toMatchObject({ count: 2, withAdditionalErrors: 1, missingFirstError: 2 });
+    expect(position(group.additionalErrorId)).toBe(2);
+    expect(position(group.missingFirstErrorId)).toBe(1);
+
+    writeSpecs([[{ attempts: [withoutPrimary(['one', 'two'])] }]]);
+    const [both] = await getGroups();
+    expect(both).toMatchObject({ withAdditionalErrors: 1, missingFirstError: 1 });
+    expect(both.additionalErrorId).toBe(both.missingFirstErrorId);
+    const { tests } = await getJson({ detail: 'full', failureId: both.additionalErrorId });
+    expect(tests[0].failures).toMatchObject([{ errors: ['one', 'two'] }]);
+  });
+
+  it('counts the final attempt of each unexpected project outcome', async () => {
+    const one = attempt(['a']);
+    const two = attempt(['a', 'b']);
+    writeSpecs([
+      [
+        // The additional error is gone by the final attempt.
+        { project: 'chromium', attempts: [two, one] },
+        // It appears only in the final attempt.
+        { project: 'firefox', attempts: [one, two] },
+        // A recovered retry and an expected failure are not unexpected outcomes.
+        { project: 'webkit', outcome: 'flaky', attempts: [two, attempt([], 'passed')] },
+        { project: 'webkit', outcome: 'expected', attempts: [two] },
+      ],
+      [
+        { project: 'chromium', attempts: [attempt([], 'failed'), one] },
+        { project: 'firefox', attempts: [two, two] },
+      ],
+    ]);
+    const groups = await getGroups();
+    expect(groups).toMatchObject([
+      { count: 2, project: 'chromium', withAdditionalErrors: 0, missingFirstError: 0 },
+      { count: 2, project: 'firefox', withAdditionalErrors: 2, missingFirstError: 0 },
+    ]);
+    expect(groups[0]).not.toHaveProperty('additionalErrorId');
+    expect(position(groups[1].additionalErrorId)).toBe(2);
+  });
+
+  it.each(['csv', 'json'])('rejects exception IDs from a replaced report in %s', async (format) => {
+    const specs = [failing('a', 'b'), [{ attempts: [attempt([], 'passed')] }]];
+    writeSpecs(specs);
+    const groups = await getGroups();
+    const ids = [groups[0].additionalErrorId, groups[1].missingFirstErrorId];
+    expect(ids.map(position)).toEqual([1, 2]);
+
+    writeSpecs(specs, 2);
+    for (const failureId of ids) {
+      const { isError, text } = await query({ detail: 'full', failureId, format });
+      expect(isError).toBe(true);
+      expect(text).toContain(`failureId "${failureId}" belongs to a different report`);
+    }
   });
 });
 
