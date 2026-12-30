@@ -327,19 +327,38 @@ describe('CSV responses carry the same data as JSON', () => {
     });
   });
 
-  /** Rebuilds the JSON response, which leaves out exception IDs that have no value. */
+  const VARYING_COLUMNS = {
+    varyingExpected: 'expected',
+    varyingReceived: 'received',
+    varyingDiff: 'diff',
+    varyingUrls: 'urls',
+    varyingCallLog: 'callLog',
+    varyingSpacing: 'spacing',
+  };
+
+  /** Rebuilds the JSON response, which leaves out varying parts and exception IDs without a value. */
   function readGroups(rows: CsvRow[]) {
     return {
       failedCount: number(rows[0].failedCount),
-      groups: rows.map(({ failedCount: _, additionalErrorId, missingFirstErrorId, ...group }) => ({
-        ...group,
-        count: number(group.count),
-        distinctErrors: number(group.distinctErrors),
-        withAdditionalErrors: number(group.withAdditionalErrors),
-        missingFirstError: number(group.missingFirstError),
-        ...(additionalErrorId ? { additionalErrorId } : {}),
-        ...(missingFirstErrorId ? { missingFirstErrorId } : {}),
-      })),
+      groups: rows.map((row) => {
+        const { failedCount: _, additionalErrorId, missingFirstErrorId, ...cells } = row;
+        const varying = Object.entries(VARYING_COLUMNS).flatMap(([column, part]) =>
+          cells[column] ? [[part, number(cells[column])]] : []
+        );
+        const group = Object.fromEntries(
+          Object.entries(cells).filter(([column]) => !(column in VARYING_COLUMNS))
+        );
+        return {
+          ...group,
+          count: number(group.count),
+          distinctErrors: number(group.distinctErrors),
+          withAdditionalErrors: number(group.withAdditionalErrors),
+          missingFirstError: number(group.missingFirstError),
+          ...(varying.length > 0 ? { varying: Object.fromEntries(varying) } : {}),
+          ...(additionalErrorId ? { additionalErrorId } : {}),
+          ...(missingFirstErrorId ? { missingFirstErrorId } : {}),
+        };
+      }),
     };
   }
 
@@ -435,6 +454,55 @@ describe('CSV responses carry the same data as JSON', () => {
       expect(header.slice(-3)).toEqual(['exampleId', 'withAdditionalErrors', 'missingFirstError']);
       expect(rows).toHaveLength(2);
       expect(readGroups(rows)).toEqual(json);
+    });
+
+    it('groups that vary in different parts', async () => {
+      const toBe = (message: string, values: string) =>
+        `Error: ${message}\n\nexpect(received).toBe(expected)\n\n${values}`;
+      const click = (log: string) => `Error: click\nCall log:\n  - waiting\n${log}`;
+      const pairs = [
+        [toBe('A', 'Expected: 1\nReceived: 0'), toBe('A', 'Expected: 2\nReceived: 0')],
+        [toBe('B', 'Expected: 1\nReceived: 0'), toBe('B', 'Expected: 1\nReceived: 2')],
+        [toBe('C', '- Expected  - 1\n\n- a'), toBe('C', '- Expected  - 1\n\n- b')],
+        ['Error: http://a.test/x', 'Error: http://a.test/y'],
+        [click('  - one'), click('  - two')],
+        ['Error: a b', 'Error: a  b'],
+        ['Error: same', 'Error: same'],
+      ];
+      const writePairs = (selected: string[][]) =>
+        writeCustomReport({
+          ...REPORT,
+          suites: [
+            {
+              ...REPORT.suites[0],
+              specs: selected.flat().map((error, i) =>
+                spec(`test ${i}`, i + 1, [
+                  {
+                    projectName: 'Chromium',
+                    status: 'unexpected',
+                    results: [attempt('failed', [error])],
+                  },
+                ])
+              ),
+            },
+          ],
+        });
+
+      writePairs(pairs);
+      const all = await both('get_failed_tests', { detail: 'groups' });
+      const columns = Object.keys(VARYING_COLUMNS);
+      const start = all.header.indexOf('distinctErrors') + 1;
+      expect(all.header.slice(start, start + 7)).toEqual([...columns, 'exampleId']);
+      // Each group fills only its own column, and the last one fills none.
+      expect(all.rows.map((row) => columns.map((column) => row[column]))).toEqual(
+        pairs.map((_, group) => columns.map((_, column) => (column === group ? '2' : null)))
+      );
+      expect(readGroups(all.rows)).toEqual(all.json);
+
+      writePairs(pairs.slice(-2));
+      const some = await both('get_failed_tests', { detail: 'groups' });
+      expect(some.header.filter((name) => name.startsWith('varying'))).toEqual(['varyingSpacing']);
+      expect(readGroups(some.rows)).toEqual(some.json);
     });
 
     it('groups without failures', async () => {
