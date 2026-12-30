@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 import { readFileSync, statSync } from 'fs';
-import { join } from 'path';
+import { join, posix } from 'path';
 import { stripVTControlCharacters } from 'node:util';
 import { z } from 'zod';
 import { errorMessage } from './errors.js';
@@ -96,12 +96,13 @@ const ListReportSchema = z.object({
 });
 
 const FullListReportSchema = z.object({
+  config: z.object({ rootDir: z.string().optional() }).optional(),
   suites: z.array(
     createSuiteSchema(
       ListSpecSchema.extend({
         file: z.string(),
         column: z.number(),
-        tests: z.array(z.object({ projectName: z.string() })),
+        tests: z.array(z.object({ projectName: z.string(), projectId: z.string().optional() })),
       }),
       false
     )
@@ -500,6 +501,12 @@ export interface ListedProjectTest extends ListedTestIdentity {
   specFile?: string;
 }
 
+export interface ListedFile {
+  project: string;
+  file: string;
+  tests: number;
+}
+
 function normalizeTags(tags: string[] = []): string[] {
   return tags.map((t) => (t.startsWith('@') ? t : `@${t}`));
 }
@@ -538,8 +545,10 @@ export function parseListJson(stdout: string, requireReport = false): ListedTest
  * one entry per test and project, counted like the CLI's "Total" line.
  */
 export function parseFullListJson(stdout: string) {
-  const report = FullListReportSchema.parse(findListReport(stdout));
+  return listProjectTests(FullListReportSchema.parse(findListReport(stdout)));
+}
 
+function listProjectTests(report: z.infer<typeof FullListReportSchema>) {
   const logicalTests = new Set<string>();
   const files = new Set<string>();
   const tests: ListedProjectTest[] = [];
@@ -561,6 +570,46 @@ export function parseFullListJson(stdout: string) {
     }
   }
   return { count: tests.length, logicalTestCount: logicalTests.size, fileCount: files.size, tests };
+}
+
+/** A `specFile` in a form that works as the `spec` filter once it is escaped. */
+function filterableFile(specFile: string, rootDir: string | undefined): string {
+  // Playwright matches the filter against absolute paths, which contain no "..".
+  return rootDir !== undefined && specFile.startsWith('../')
+    ? posix.join(rootDir, specFile)
+    : specFile;
+}
+
+/**
+ * Parse the same output as `parseFullListJson` into the number of tests per
+ * project and spec file. `file` is the spec file that loads the tests, even when
+ * a helper file declares them, because the `spec` filter selects spec files.
+ */
+export function parseListSummaryJson(stdout: string) {
+  const report = FullListReportSchema.parse(findListReport(stdout));
+  const { count, logicalTestCount, fileCount } = listProjectTests(report);
+
+  const projects = new Map<string, Map<string, ListedFile>>();
+  for (const { spec, specFile } of walkSuiteSpecs(report.suites)) {
+    // Projects can share a name, or have none, so only the ID tells them apart.
+    for (const { projectName: project, projectId = project } of spec.tests) {
+      const files = projects.get(projectId) ?? new Map<string, ListedFile>();
+      projects.set(projectId, files);
+      const entry = files.get(specFile) ?? {
+        project,
+        file: filterableFile(specFile, report.config?.rootDir),
+        tests: 0,
+      };
+      entry.tests++;
+      files.set(specFile, entry);
+    }
+  }
+  return {
+    count,
+    logicalTestCount,
+    fileCount,
+    files: Array.from(projects.values(), (files) => [...files.values()]).flat(),
+  };
 }
 
 /** Errors in the `--list` report; empty when Playwright failed before reporting. */

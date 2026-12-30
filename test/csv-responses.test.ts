@@ -215,6 +215,22 @@ function readFailedTests(rows: CsvRow[], detail: 'brief' | 'full') {
   };
 }
 
+function readListSummary(rows: CsvRow[]) {
+  return {
+    count: number(rows[0].count),
+    logicalTestCount: number(rows[0].logicalTestCount),
+    fileCount: number(rows[0].fileCount),
+    files: rows
+      .filter((row) => (row.file ?? null) !== null)
+      .map((row) => ({
+        // The column is left out when no listed project has a name.
+        project: row.project === undefined ? '' : row.project,
+        file: row.file,
+        tests: number(row.tests),
+      })),
+  };
+}
+
 function readListTests(rows: CsvRow[], detail: 'brief' | 'full') {
   const tests = rows.filter((row) => (row.title ?? null) !== null);
   const names = (row: CsvRow) => ({ suites: list(row, 'suite'), tags: list(row, 'tag') });
@@ -633,6 +649,35 @@ describe('CSV responses carry the same data as JSON', () => {
       const { csv, rows, json } = await both('list_tests', { detail });
       expect(csv).toBe(detail === 'brief' ? 'count\n0' : 'count,logicalTestCount,fileCount\n0,0,0');
       expect(readListTests(rows, detail)).toEqual(json);
+    });
+
+    it('summary', async () => {
+      spawnSyncMock.mockReturnValue(spawnSyncResult({ stdout }));
+      const { header, rows, json } = await both('list_tests', { detail: 'summary' });
+      const totals = ['count', 'logicalTestCount', 'fileCount'];
+      expect(header).toEqual([...totals, 'project', 'file', 'tests']);
+      expectFirstRowOnly(rows, totals);
+      expect(readListSummary(rows)).toEqual(json);
+      // An unnamed project next to named ones stays visible as an empty string.
+      expect(json.files).toEqual([
+        { project: 'Chromium', file: 'tests/a, b.spec.ts', tests: 2 },
+        { project: 'Chromium', file: 'other.spec.ts', tests: 1 },
+        { project: '', file: 'tests/a, b.spec.ts', tests: 1 },
+        { project: 'Firefox', file: 'tests/a, b.spec.ts', tests: 1 },
+      ]);
+    });
+
+    it.each([
+      ['without projects', [listed('t', 1, [''], [])], 'file,tests\n1,1,1,"tests/a, b.spec.ts",1'],
+      ['without tests', [], '\n0,0,0'],
+    ])('summary %s', async (_, specs, end) => {
+      const file = 'tests/a, b.spec.ts';
+      const report = { config: {}, stats: {}, suites: [{ title: file, file, specs }] };
+      spawnSyncMock.mockReturnValue(spawnSyncResult({ stdout: JSON.stringify(report) }));
+      const { csv, rows, json } = await both('list_tests', { detail: 'summary' });
+      const separator = specs.length > 0 ? ',' : '';
+      expect(csv).toBe(`count,logicalTestCount,fileCount${separator}${end}`);
+      expect(readListSummary(rows)).toEqual(json);
     });
   });
 });
