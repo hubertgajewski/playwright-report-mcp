@@ -702,7 +702,7 @@ In JSON, `summary` returns the same `count`, `logicalTestCount`, and `fileCount`
 }
 ```
 
-- `file` is the spec file that loads the tests, even when a helper file declares them. It is an absolute path when the file is outside the root test directory. To list its tests, pass it as `spec` with special characters escaped.
+- `file` is the spec file that loads the tests, even when a helper file declares them. It is an absolute path when the file is outside the root test directory. To list its tests, pass it as `spec` with special characters escaped, `/` in front unless the path is absolute, and `$` at the end. For example, `/cart\.spec\.ts$` does not match `shopping-cart.spec.ts`. It still matches `admin/cart.spec.ts`. To rule that out, start with `^` and the absolute path.
 - If all tests of a spec file come from one helper with another extension, such as `shared.js` for `cart.spec.ts`, Playwright reports the helper as `file`, and `spec` cannot select those tests. Use `grep` instead.
 - `fileCount` counts the files that declare tests, so it can differ from the number of spec files in `files`.
 - `project` is empty when the project has no name, as is usual in a configuration without projects. Projects that share a name have separate entries.

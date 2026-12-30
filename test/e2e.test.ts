@@ -485,6 +485,31 @@ test('other', () => {});`,
       ]);
     });
 
+    it('selects one summarized file among similarly named ones with an anchored spec', async () => {
+      const root = join(cwd, 'similar');
+      try {
+        mkdirSync(root);
+        writeFileSync(join(root, 'playwright.config.ts'), 'export default {};');
+        for (const name of ['cart', 'shopping-cart']) {
+          writeFileSync(
+            join(root, `${name}.spec.ts`),
+            `import { test } from '@playwright/test';\ntest('${name}', () => {});`
+          );
+        }
+        const args = { workingDirectory: 'similar', format: 'json' };
+        const { files } = parseResult(await listTests({ ...args, detail: 'summary' }));
+        expect(files.map((f: { file: string }) => f.file)).toEqual([
+          'cart.spec.ts',
+          'shopping-cart.spec.ts',
+        ]);
+        const spec = `/${escapeRegExp(files[0].file)}$`;
+        const data = parseResult(await listTests({ ...args, spec }));
+        expect(data.tests).toMatchObject([{ title: 'cart', file: 'cart.spec.ts' }]);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
     it('continues from a summary to a file outside the root test directory', async () => {
       const root = join(cwd, 'external');
       try {

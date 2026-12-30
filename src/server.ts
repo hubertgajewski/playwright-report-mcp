@@ -810,7 +810,7 @@ export function createServer(options: CreateServerOptions = {}) {
           .enum(['summary', 'brief', 'full'])
           .default('brief')
           .describe(
-            '"summary" returns the number of tests per project and spec file, with the same totals as "full"; to list the tests of one file, pass its file as spec with special characters escaped. "brief" (default) lists each test once across projects with title, file, suites, and tags. "full" lists every project occurrence, like "npx playwright test --list", and adds project, line, column, logicalTestCount, and fileCount.'
+            '"summary" returns the number of tests per project and spec file, with the same totals as "full"; to list the tests of one file, pass its file as spec, escaped and anchored, e.g. "/cart\\.spec\\.ts$". A file with the same path in a subfolder matches too. "brief" (default) lists each test once across projects with title, file, suites, and tags. "full" lists every project occurrence, like "npx playwright test --list", and adds project, line, column, logicalTestCount, and fileCount.'
           ),
         timeout: z
           .number()
