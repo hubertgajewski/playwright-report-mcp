@@ -28,6 +28,7 @@ import {
   listErrorTexts,
   parseFullListJson,
   parseListJson,
+  parseListSummaryJson,
   readLastReportResult,
   resultErrorText,
   resultErrorTexts,
@@ -773,7 +774,7 @@ export function createServer(options: CreateServerOptions = {}) {
     'list_tests',
     {
       description:
-        'List tests without running them, with their file, describe suites, and tags. project, spec, grep, and grepInvert filter like the Playwright CLI and can be combined.',
+        'List tests without running them. For questions about which files and projects have tests, use detail "summary". When you need test titles, use "brief" or "full" with spec. project, spec, grep, and grepInvert filter like the Playwright CLI and can be combined.',
       inputSchema: z.object({
         workingDirectory: workingDirectoryField,
         tag: z
@@ -806,10 +807,10 @@ export function createServer(options: CreateServerOptions = {}) {
           .optional()
           .describe('Only list tests that do not match this regular expression (--grep-invert).'),
         detail: z
-          .enum(['brief', 'full'])
+          .enum(['summary', 'brief', 'full'])
           .default('brief')
           .describe(
-            '"brief" (default) lists each test once across projects with title, file, suites, and tags. "full" lists every project occurrence, like "npx playwright test --list", and adds project, line, column, logicalTestCount, and fileCount.'
+            '"summary" returns the number of tests per project and spec file, with the same totals as "full"; to list the tests of one file, pass its file as spec with special characters escaped. "brief" (default) lists each test once across projects with title, file, suites, and tags. "full" lists every project occurrence, like "npx playwright test --list", and adds project, line, column, logicalTestCount, and fileCount.'
           ),
         timeout: z
           .number()
@@ -860,7 +861,7 @@ export function createServer(options: CreateServerOptions = {}) {
         // Requests that predate CLI-equivalent discovery return whatever was
         // listed, even when Playwright fails, e.g. because no test has the tag.
         const cliSemantics =
-          detail === 'full' ||
+          detail !== 'brief' ||
           [project, spec, grep, grepInvert].some((filter) => filter !== undefined);
         if (cliSemantics && result.status !== 0) {
           const errors = listErrorTexts(stdout);
@@ -871,6 +872,9 @@ export function createServer(options: CreateServerOptions = {}) {
         }
 
         try {
+          if (detail === 'summary') {
+            return ok(parseListSummaryJson(stdout), listTestsCsv, { format, pretty });
+          }
           if (detail === 'full') {
             return ok(parseFullListJson(stdout), listTestsCsv, { format, pretty });
           }

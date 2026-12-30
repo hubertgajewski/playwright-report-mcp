@@ -3,6 +3,7 @@ import {
   listErrorTexts,
   parseFullListJson,
   parseListJson,
+  parseListSummaryJson,
 } from '../src/results.js';
 import {
   client,
@@ -496,6 +497,96 @@ describe('parseFullListJson', () => {
   });
 });
 
+// Two projects; login.spec.ts runs only in chromium, and both spec files load
+// one test from a helper. Playwright groups the report by file, not by project.
+const suiteReport = (() => {
+  const spec = (title: string, file: string, projects: string[]) => ({
+    title,
+    file,
+    line: 7,
+    column: 3,
+    tags: ['smoke'],
+    tests: projects.map((projectName) => ({ projectName })),
+  });
+  const all = ['chromium', 'firefox'];
+  return jsonReport({
+    suites: [
+      {
+        title: 'cart.spec.ts',
+        file: 'cart.spec.ts',
+        specs: [spec('adds item', 'cart.spec.ts', all)],
+        suites: [{ title: 'Shared', file: 'helper.ts', specs: [spec('shared', 'helper.ts', all)] }],
+      },
+      {
+        title: 'login.spec.ts',
+        file: 'login.spec.ts',
+        specs: [spec('shared', 'helper.ts', ['chromium'])],
+      },
+    ],
+  });
+})();
+
+const suiteSummary = {
+  count: 5,
+  logicalTestCount: 3,
+  // Declaring files: cart.spec.ts and helper.ts.
+  fileCount: 2,
+  files: [
+    { project: 'chromium', file: 'cart.spec.ts', tests: 2 },
+    { project: 'chromium', file: 'login.spec.ts', tests: 1 },
+    { project: 'firefox', file: 'cart.spec.ts', tests: 2 },
+  ],
+};
+
+describe('parseListSummaryJson', () => {
+  it('counts tests per project and loading spec file', () => {
+    expect(parseListSummaryJson(suiteReport)).toEqual(suiteSummary);
+  });
+
+  it.each([true, false])('counts every project occurrence (merged: %s)', (merged) => {
+    expect(parseListSummaryJson(loopReport(merged))).toEqual({
+      count: 6,
+      logicalTestCount: 2,
+      fileCount: 1,
+      files: ['chromium', 'firefox', 'webkit'].map((project) => ({
+        project,
+        file: 'donate.spec.ts',
+        tests: 2,
+      })),
+    });
+  });
+
+  const oneSpec = (file: string, tests: unknown[]) => ({
+    title: file,
+    file,
+    specs: [{ title: 't', file, line: 1, column: 1, tests }],
+  });
+
+  it('keeps projects that share a name apart', () => {
+    const tests = [
+      { projectId: 'a', projectName: 'a' },
+      { projectId: 'a1', projectName: 'a' },
+      { projectId: '', projectName: '' },
+      { projectId: '3', projectName: '' },
+    ];
+    const data = parseListSummaryJson(jsonReport({ suites: [oneSpec('x.spec.ts', tests)] }));
+    expect(data).toEqual({
+      count: 4,
+      logicalTestCount: 1,
+      fileCount: 1,
+      files: ['a', 'a', '', ''].map((project) => ({ project, file: 'x.spec.ts', tests: 1 })),
+    });
+  });
+
+  it('gives an absolute path for a spec file outside the root test directory', () => {
+    const suites = ['m/x.spec.ts', '../m/x.spec.ts'].map((file) =>
+      oneSpec(file, [{ projectName: 'a' }])
+    );
+    const data = parseListSummaryJson(jsonReport({ config: { rootDir: '/p/tests' }, suites }));
+    expect(data.files.map(({ file }) => file)).toEqual(['m/x.spec.ts', '/p/m/x.spec.ts']);
+  });
+});
+
 describe('listErrorTexts', () => {
   it('returns messages and thrown values with their locations', () => {
     const errors = [
@@ -584,6 +675,54 @@ describe('list_tests — via MCP client', () => {
     expect(data).toEqual(parseFullListJson(loopReport(true)));
   });
 
+  it('summarizes tests by file and project when requested', async () => {
+    spawnSyncMock.mockReturnValue(spawnSyncResult({ stdout: suiteReport }));
+    const summary = async (args = {}) => {
+      const result = await client.callTool({
+        name: 'list_tests',
+        arguments: { detail: 'summary', ...args },
+      });
+      expect(result.isError).toBeFalsy();
+      return (result.content as TextContent[])[0].text;
+    };
+    expect(JSON.parse(await summary({ format: 'json' }))).toEqual(suiteSummary);
+    expect(await summary()).toBe(
+      [
+        'count,logicalTestCount,fileCount,project,file,tests',
+        '5,3,2,chromium,cart.spec.ts,2',
+        ',,,chromium,login.spec.ts,1',
+        ',,,firefox,cart.spec.ts,2',
+      ].join('\n')
+    );
+  });
+
+  it.each([
+    { project: ['chromium', 'fire*'], spec: 'cart', grep: 'adds', grepInvert: 'slow' },
+    { tag: '@smoke', timeout: 60_000 },
+  ])('runs the same discovery for summary as for full with %j', async (filters) => {
+    spawnSyncMock.mockReturnValue(spawnSyncResult({ stdout: suiteReport }));
+    for (const detail of ['summary', 'full']) {
+      const result = await client.callTool({
+        name: 'list_tests',
+        arguments: { ...filters, detail },
+      });
+      expect(result.isError).toBeFalsy();
+    }
+    const [summary, full] = spawnSyncMock.mock.calls;
+    expect(summary).toEqual(full);
+  });
+
+  it('tells agents when to use each detail level', async () => {
+    const { tools } = await client.listTools();
+    const { description, inputSchema } = tools.find((tool) => tool.name === 'list_tests')!;
+    expect(description).toContain('which files and projects have tests, use detail "summary"');
+    expect(description).toContain('test titles, use "brief" or "full" with spec');
+    expect(inputSchema.properties?.detail).toMatchObject({
+      enum: ['summary', 'brief', 'full'],
+      default: 'brief',
+    });
+  });
+
   it('keeps the brief response shape when filters are used', async () => {
     spawnSyncMock.mockReturnValueOnce(spawnSyncResult({ stdout: loopReport(true) }));
     const result = await client.callTool({
@@ -622,6 +761,8 @@ describe('list_tests — via MCP client', () => {
 
   it.each([
     { detail: 'full' },
+    { detail: 'summary' },
+    { detail: 'summary', tag: '@none' },
     { project: 'a' },
     { spec: 'a' },
     { grep: 'a' },
@@ -636,7 +777,7 @@ describe('list_tests — via MCP client', () => {
     );
   });
 
-  it.each([{ detail: 'full' }, { grep: 'a' }])(
+  it.each([{ detail: 'full' }, { detail: 'summary' }, { grep: 'a' }])(
     'reports a missing report instead of an empty inventory for %j',
     async (args) => {
       spawnSyncMock.mockReturnValueOnce(spawnSyncResult({ stdout: '{"level":"info"}\n' }));
@@ -676,7 +817,7 @@ describe('list_tests — via MCP client', () => {
     { spec: '' },
     { grep: '' },
     { grepInvert: '' },
-    { detail: 'summary' },
+    { detail: 'files' },
   ])('rejects %j before discovery', async (args) => {
     const result = await client.callTool({ name: 'list_tests', arguments: args });
     expect(result.isError).toBe(true);

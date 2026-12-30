@@ -2,6 +2,7 @@ import { indexedColumns, toCsv, type Cell, type Column } from './csv.js';
 import type { groupFailures } from './failure-groups.js';
 import type {
   parseFullListJson,
+  parseListSummaryJson,
   ListedTest,
   PwReport,
   summarizeFailures,
@@ -49,7 +50,9 @@ export interface AttachmentResponse {
 }
 
 export type ListTestsResponse =
-  { count: number; tests: ListedTest[] } | ReturnType<typeof parseFullListJson>;
+  | { count: number; tests: ListedTest[] }
+  | ReturnType<typeof parseFullListJson>
+  | ReturnType<typeof parseListSummaryJson>;
 
 /** A column that describes the whole response; repeating it on every row would waste tokens. */
 function shared<Row>(name: string, value: Cell): Column<Row> {
@@ -254,6 +257,21 @@ export function attachmentCsv(attachment: AttachmentResponse): string {
 }
 
 export function listTestsCsv(response: ListTestsResponse): string {
+  if ('files' in response) {
+    // When no project has a name, e.g. because none are configured, the column would say nothing.
+    const hasNames = response.files.some(({ project }) => project !== '');
+    return toCsv(
+      [
+        shared('count', response.count),
+        shared('logicalTestCount', response.logicalTestCount),
+        shared('fileCount', response.fileCount),
+        { name: 'project', value: (row) => (hasNames ? row.project : null) },
+        { name: 'file', value: (row) => row.file },
+        { name: 'tests', value: (row) => row.tests },
+      ],
+      orBlankRow(response.files)
+    );
+  }
   if ('logicalTestCount' in response) {
     const rows = orBlankRow(response.tests);
     return toCsv(

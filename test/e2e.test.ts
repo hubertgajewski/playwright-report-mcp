@@ -15,7 +15,15 @@ import {
 } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { spawnSync } from 'child_process';
-import { existsSync, readdirSync, readFileSync, rmSync } from 'fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'fs';
 import { setTimeout as delay } from 'timers/promises';
 import { homedir } from 'os';
 import { join, resolve } from 'path';
@@ -259,17 +267,22 @@ describe.skipIf(!existsSync(DIST_INDEX) || !fixtureInstalled())('list_tests CLI 
     column: number;
     suites: string[];
     title: string;
+    specFile?: string;
+  }
+
+  function totalLine({ count, fileCount }: { count: number; fileCount: number }) {
+    const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+    return `Total: ${plural(count, 'test')} in ${plural(fileCount, 'file')}`;
   }
 
   /** Renders a full-detail response the way the CLI prints its inventory. */
   function asCliLines(data: { count: number; fileCount: number; tests: Entry[] }) {
-    const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
     return [
       ...data.tests.map(
         (t) =>
           `  [${t.project}] › ${[`${t.file}:${t.line}:${t.column}`, ...t.suites, t.title].join(' › ')}`
       ),
-      `Total: ${plural(data.count, 'test')} in ${plural(data.fileCount, 'file')}`,
+      totalLine(data),
     ];
   }
 
@@ -299,6 +312,33 @@ describe.skipIf(!existsSync(DIST_INDEX) || !fixtureInstalled())('list_tests CLI 
     const data = parseResult(await listTests({ ...args, detail: 'full' }));
     expect(data.count).toBe(count);
     expect(asCliLines(data).sort()).toEqual(cli.lines.sort());
+
+    const { files, ...totals } = parseResult(await listTests({ ...args, detail: 'summary' }));
+    const { tests, ...fullTotals } = data;
+    expect(totals).toEqual(fullTotals);
+    expect(cli.lines).toContain(totalLine(totals));
+    const perFile = files.flatMap((f: { project: string; file: string; tests: number }) =>
+      Array(f.tests).fill(`${f.project} ${f.file}`)
+    );
+    expect(perFile.sort()).toEqual(
+      tests.map((t: Entry) => `${t.project} ${t.specFile ?? t.file}`).sort()
+    );
+  });
+
+  it('summarizes tests by project and loading spec file', async () => {
+    const summary = parseResult(await listTests({ detail: 'summary' }));
+    expect(summary).toEqual({
+      count: 25,
+      logicalTestCount: 10,
+      fileCount: 3,
+      files: [
+        { project: 'Desktop Chrome', file: 'checkout.spec.ts', tests: 6 },
+        { project: 'Desktop Chrome', file: 'nested/profile.spec.ts', tests: 4 },
+        { project: 'Desktop Firefox', file: 'checkout.spec.ts', tests: 6 },
+        { project: 'Desktop Firefox', file: 'nested/profile.spec.ts', tests: 3 },
+        { project: 'mobile', file: 'checkout.spec.ts', tests: 6 },
+      ],
+    });
   });
 
   it('reports identity, tags and counts for each project occurrence', async () => {
@@ -377,12 +417,117 @@ describe.skipIf(!existsSync(DIST_INDEX) || !fixtureInstalled())('list_tests CLI 
     const result = await listTests(args);
     expect(result.isError).toBe(true);
     expect((result.content as TextContent[])[0].text).toContain(message);
+    const [summary, full] = [
+      await listTests({ ...args, detail: 'summary' }),
+      await listTests({ ...args, detail: 'full' }),
+    ];
+    expect(summary.isError).toBe(true);
+    expect(summary.content).toEqual(full.content);
   });
 
   it('keeps returning an empty list when a tag alone matches nothing', async () => {
     expect(parseResult(await listTests({ tag: '@absent' }))).toEqual({ count: 0, tests: [] });
   });
 });
+
+describe.skipIf(!existsSync(DIST_INDEX) || !fixtureInstalled())(
+  'list_tests summary without projects',
+  () => {
+    const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    let cwd: string;
+    const summary = new Client({ name: 'summary-client', version: '1.0.0' });
+    const listTests = (args: Record<string, unknown>) =>
+      summary.callTool({ name: 'list_tests', arguments: args });
+
+    beforeAll(async () => {
+      // Inside the fixture project, so that the files can import @playwright/test.
+      cwd = mkdtempSync(join(PW_PROJECT, 'summary-'));
+      const files = {
+        'playwright.config.ts': 'export default {};',
+        'shared.ts': `import { test } from '@playwright/test';
+export const declareShared = () => test('shared', () => {});`,
+        'users/[id] (new).spec.ts': `import { declareShared } from '../shared';
+declareShared();`,
+        'users/i.spec.ts': `import { test } from '@playwright/test';
+test('other', () => {});`,
+      };
+      mkdirSync(join(cwd, 'users'));
+      for (const [name, content] of Object.entries(files)) writeFileSync(join(cwd, name), content);
+      await summary.connect(serverTransport(cwd));
+    });
+    afterAll(async () => {
+      await summary.close();
+      rmSync(cwd, { recursive: true, force: true });
+    });
+
+    it('leaves the project column out of CSV and empty in JSON', async () => {
+      const csv = await listTests({ detail: 'summary' });
+      expect((csv.content as TextContent[])[0].text).toBe(
+        [
+          'count,logicalTestCount,fileCount,file,tests',
+          '2,2,2,users/[id] (new).spec.ts,1',
+          ',,,users/i.spec.ts,1',
+        ].join('\n')
+      );
+      const json = parseResult(await listTests({ detail: 'summary', format: 'json' }));
+      expect(json.files).toEqual([
+        { project: '', file: 'users/[id] (new).spec.ts', tests: 1 },
+        { project: '', file: 'users/i.spec.ts', tests: 1 },
+      ]);
+    });
+
+    it('lists the helper-declared tests of a summarized file by its escaped name', async () => {
+      const { files } = parseResult(await listTests({ detail: 'summary', format: 'json' }));
+      const spec = escapeRegExp(files[0].file);
+      const data = parseResult(await listTests({ detail: 'full', spec, format: 'json' }));
+      expect(data.tests).toMatchObject([
+        { title: 'shared', file: 'shared.ts', specFile: 'users/[id] (new).spec.ts' },
+      ]);
+    });
+
+    it('continues from a summary to a file outside the root test directory', async () => {
+      const root = join(cwd, 'external');
+      try {
+        mkdirSync(join(root, 'tests'), { recursive: true });
+        mkdirSync(join(root, 'mobile'));
+        writeFileSync(
+          join(root, 'playwright.config.ts'),
+          "export default { testDir: './tests', projects: [{ name: 'web' }, { name: 'mobile', testDir: './mobile' }] };"
+        );
+        for (const dir of ['tests', 'mobile']) {
+          writeFileSync(
+            join(root, dir, 'cart.spec.ts'),
+            `import { test } from '@playwright/test';\ntest('${dir}', () => {});`
+          );
+        }
+        const args = { workingDirectory: 'external', format: 'json' };
+        const { files } = parseResult(await listTests({ ...args, detail: 'summary' }));
+        expect(files.map((f: { project: string }) => f.project)).toEqual(['web', 'mobile']);
+        const spec = escapeRegExp(files[1].file);
+        const data = parseResult(await listTests({ ...args, detail: 'full', spec }));
+        expect(data.tests).toMatchObject([{ project: 'mobile', title: 'mobile' }]);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('reports a spec file that cannot be loaded like full does', async () => {
+      const broken = join(cwd, 'broken.spec.ts');
+      writeFileSync(broken, "throw new Error('cannot load');");
+      try {
+        const [result, full] = [
+          await listTests({ detail: 'summary' }),
+          await listTests({ detail: 'full' }),
+        ];
+        expect(result.isError).toBe(true);
+        expect((result.content as TextContent[])[0].text).toContain('cannot load');
+        expect(result.content).toEqual(full.content);
+      } finally {
+        rmSync(broken);
+      }
+    });
+  }
+);
 
 describe.skipIf(SKIP)('MCP server e2e — fixture Playwright project', () => {
   beforeAll(async () => {

@@ -198,11 +198,13 @@ Lists become numbered columns, as many as the longest list in the response needs
 | `get_failed_tests` `full`                            | affected test and project | `failedCount`, `total`, `offset`, `limit`, `nextOffset`, `id`, `title`, `file`, `project`, `status`, `error1`…, `attachment1`, `attachmentPath1`…                                                                                                                                               |
 | `get_failed_tests` `groups`                          | group of similar failures | `failedCount`, `groupId`, `count`, `project`, `status`, `error`, `distinctErrors`, `varyingExpected`, `varyingReceived`, `varyingDiff`, `varyingUrls`, `varyingCallLog`, `varyingSpacing`, `exampleId`, `withAdditionalErrors`, `additionalErrorId`, `missingFirstError`, `missingFirstErrorId` |
 | `get_test_attachment`                                | attachment                | `testTitle`, `project`, `file`, `attachmentName`, `content`                                                                                                                                                                                                                                     |
+| `list_tests` `summary`                               | project and spec file     | `count`, `logicalTestCount`, `fileCount`, `project`, `file`, `tests`                                                                                                                                                                                                                            |
 | `list_tests` `brief`                                 | test                      | `count`, `title`, `file`, `suite1`…, `tag1`…                                                                                                                                                                                                                                                    |
 | `list_tests` `full`                                  | test and project          | `count`, `logicalTestCount`, `fileCount`, `project`, `file`, `line`, `column`, `specFile`, `title`, `suite1`…, `tag1`…                                                                                                                                                                          |
 
 - `expected`, `unexpected`, `flaky`, `skipped`, and `runDuration` are the JSON `stats` (`runDuration` is `stats.duration`).
 - `exitCode`, the stats, `failedCount`, `total`, `offset`, `limit`, `nextOffset`, `count`, `logicalTestCount`, and `fileCount` describe the whole response. They are filled on the first row only and empty on the rows after it. The exception is `count` in `get_failed_tests` `groups`, which belongs to each group. When nothing matches, the response has only these columns and one row.
+- `list_tests` `summary` has no `project` column when none of the listed projects has a name. In JSON, `project` is then an empty string.
 - In `run_tests` `failures`, a flaky test has the status `flaky` and a `retries` count.
 - `get_failed_tests` and `run_tests` `full` add a `testIndex` column before `title` when different tests share a title and file. Rows with the same index are the same test in different projects.
 - `get_failed_tests` has an `id` column only with `includeIds` or `failureId`. See [Selecting one failure](#selecting-one-failure).
@@ -652,12 +654,12 @@ When more than one project or spec file has a matching attachment, the tool retu
 
 ### `list_tests`
 
-Lists tests without running them. By default, each test appears once with its spec file, enclosing `describe` suites, and tags. With `"detail": "full"`, the tool returns the same inventory as `npx playwright test --list`.
+Lists tests without running them. By default, each test appears once with its spec file, enclosing `describe` suites, and tags. With `"detail": "full"`, the tool returns the same inventory as `npx playwright test --list`. With `"detail": "summary"`, it returns only the number of tests per project and spec file.
 
 | Input              | Type                              | Description                                                                                                 |
 | ------------------ | --------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | `workingDirectory` | string (optional)                 | See [Multi-worktree support](#multi-worktree-support). Defaults to `"."`.                                   |
-| `detail`           | enum (optional)                   | `brief` (default) or `full`. See [Response fields](#response-fields).                                       |
+| `detail`           | enum (optional)                   | `summary`, `brief` (default), or `full`. See [Response fields](#response-fields).                           |
 | `tag`              | string (optional)                 | Filter by tag, e.g. `@smoke`. Cannot be combined with `grep`.                                               |
 | `project`          | string or string array (optional) | One or more Playwright project names. See [Discovery filters](#discovery-filters).                          |
 | `spec`             | string (optional)                 | Spec file path or pattern, with an optional line and column. See [Discovery filters](#discovery-filters).   |
@@ -679,9 +681,31 @@ Playwright applies the filters itself, so they behave as they do in its [CLI](ht
 | `grep`       | `--grep`        | Case-insensitive regular expression matched against the project name, file, `describe` titles, test title, and tags, joined by spaces.                                                                                            |
 | `grepInvert` | `--grep-invert` | Same as `grep`, but matching tests are left out.                                                                                                                                                                                  |
 
-When `detail` is `full` or any of these four filters is set, the tool returns an error whenever Playwright exits with a failure. This includes unknown projects, invalid regular expressions, spec files that cannot be loaded, and filters that match no tests. The error contains Playwright's message. Without them, a request that finds no tests returns `"count": 0`.
+When `detail` is `summary` or `full`, or any of these four filters is set, the tool returns an error whenever Playwright exits with a failure. This includes unknown projects, invalid regular expressions, spec files that cannot be loaded, and filters that match no tests. The error contains Playwright's message. Without them, a request that finds no tests returns `"count": 0`.
 
 #### Response fields
+
+Use `summary` to see which files and projects have tests, and `brief` or `full` with `spec` when you need test titles.
+
+In JSON, `summary` returns the same `count`, `logicalTestCount`, and `fileCount` as `full`, and a `files` array with one entry for each project and spec file that has tests:
+
+```json
+{
+  "count": 5,
+  "logicalTestCount": 3,
+  "fileCount": 2,
+  "files": [
+    { "project": "chromium", "file": "cart.spec.ts", "tests": 2 },
+    { "project": "chromium", "file": "login.spec.ts", "tests": 1 },
+    { "project": "firefox", "file": "cart.spec.ts", "tests": 2 }
+  ]
+}
+```
+
+- `file` is the spec file that loads the tests, even when a helper file declares them. It is an absolute path when the file is outside the root test directory. To list its tests, pass it as `spec` with special characters escaped.
+- If all tests of a spec file come from one helper with another extension, such as `shared.js` for `cart.spec.ts`, Playwright reports the helper as `file`, and `spec` cannot select those tests. Use `grep` instead.
+- `fileCount` counts the files that declare tests, so it can differ from the number of spec files in `files`.
+- `project` is empty when the project has no name, as is usual in a configuration without projects. Projects that share a name have separate entries.
 
 In JSON, `brief` returns `count` and a `tests` array. Each entry has `title`, `file`, `suites`, and `tags`. `suites` lists the titles of the enclosing `describe` blocks, outermost first, and is empty for top-level tests. Tests that share a title, such as tests declared in a loop over `describe` blocks, are distinguished by `suites`. A test configured for several Playwright projects is listed and counted once. When a helper file declares a `describe` block, `file` names the helper, and tests that several spec files load from that block are listed as one. Use `full` to list them separately.
 
