@@ -372,7 +372,7 @@ After:
 
 #### Timeouts
 
-When a run exceeds its `timeout`, the server stops Playwright together with its test workers, browsers, and `webServer`. On macOS and Linux, Playwright first gets 3 seconds to shut down by itself, as with Ctrl+C. It can then write reports that cover only the tests that ran before the timeout. On Windows, it is stopped immediately.
+When a run exceeds its `timeout`, the server stops Playwright together with its test workers, browsers, and `webServer`. On macOS and Linux, Playwright first gets 3 seconds to shut down by itself, as with Ctrl+C. It can then write its reports, in which the tests that did not run count as skipped. On Windows, it is stopped immediately.
 
 #### Simultaneous runs
 
@@ -384,7 +384,7 @@ The server never runs the tests of one `workingDirectory` twice at the same time
 | Foreground | Background | An error. Start the run again after the first one.   |
 | Background | Either     | An error with the `runId` of the active run to poll. |
 
-Foreground `run_tests` and `list_tests` calls run one at a time, also across directories. The `timeout` of a waiting call starts when its turn comes. Background runs and `get_run_status` do not wait for them.
+Foreground `run_tests` and `list_tests` calls run one at a time, also across directories. A waiting call is checked, and its `timeout` starts, when its turn comes. Background runs and `get_run_status` do not wait for them.
 
 #### Background launch
 

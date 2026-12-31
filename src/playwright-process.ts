@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 
 const STOP_GRACE_MS = 3_000;
-const MAX_OUTPUT_LENGTH = 10 * 1024 * 1024;
+const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 // Node.js runs a timer with a longer delay immediately.
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
@@ -42,13 +42,22 @@ export function runPlaywright(
   env: NodeJS.ProcessEnv
 ): Promise<PlaywrightResult> {
   return new Promise((resolve) => {
-    const output = { stdout: '', stderr: '' };
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let outputBytes = 0;
     let timedOut = false;
     let error: Error | undefined;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const finish = (status: number | null, signal: NodeJS.Signals | null) => {
       clearTimeout(timeout);
-      resolve({ status, signal, ...output, timedOut, error });
+      resolve({
+        status,
+        signal,
+        stdout: Buffer.concat(stdout).toString(),
+        stderr: Buffer.concat(stderr).toString(),
+        timedOut,
+        error,
+      });
     };
 
     let child: ReturnType<typeof spawnPlaywright>;
@@ -60,16 +69,18 @@ export function runPlaywright(
       return;
     }
 
-    for (const name of ['stdout', 'stderr'] as const) {
-      child[name].setEncoding('utf8').on('data', (chunk: string) => {
-        if (error) return;
-        output[name] += chunk;
-        if (output[name].length > MAX_OUTPUT_LENGTH) {
-          error = new Error(`${name} is larger than 10 MB`);
-          stopPlaywright(child);
-        }
-      });
-    }
+    const collect = (chunks: Buffer[]) => (chunk: Buffer) => {
+      if (timedOut || error) return;
+      chunks.push(chunk);
+      outputBytes += chunk.length;
+      if (outputBytes > MAX_OUTPUT_BYTES) {
+        error = new Error('the output is larger than 10 MB');
+        clearTimeout(timeout);
+        stopPlaywright(child);
+      }
+    };
+    child.stdout.on('data', collect(stdout));
+    child.stderr.on('data', collect(stderr));
     child.once('error', (e) => {
       error ??= e;
       finish(null, null);
@@ -109,9 +120,10 @@ export function stopPlaywright(child: ChildProcess) {
   }
 
   // Processes that outlive Playwright can no longer be found through their parent.
-  const known = processTree(listProcesses(), child.pid);
+  const known = hasExited() ? [] : processTree(listProcesses(), child.pid);
   const killRemaining = () => {
     clearTimeout(grace);
+    child.off('exit', killRemaining);
     const current = listProcesses();
     const tree = hasExited() ? [] : processTree(current, child.pid);
     for (const [pid, group] of new Map([...known, ...tree])) {
@@ -123,8 +135,8 @@ export function stopPlaywright(child: ChildProcess) {
       }
     }
     // The group of a background run can outlive Playwright, which led it. A process that
-    // has the ID of Playwright now is unrelated.
-    if (child.pid && hasExited() && !current.has(child.pid)) forceKill(-child.pid);
+    // then has the ID of Playwright is unrelated.
+    if (child.pid && !(hasExited() && current.has(child.pid))) forceKill(-child.pid);
     child.kill('SIGKILL');
   };
   // As with Ctrl+C, Playwright closes browsers, stops the `webServer`, and writes its
@@ -155,7 +167,7 @@ function listProcesses(): ProcessTable {
 
   if (process.platform === 'linux') {
     // Slim container images have no `ps`.
-    for (const pid of readdirSync('/proc').filter((name) => /^\d+$/.test(name))) {
+    for (const pid of readProcessIds()) {
       try {
         const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
         // "pid (name) state parent group …", where the name can contain anything.
@@ -167,12 +179,23 @@ function listProcesses(): ProcessTable {
     }
     return processes;
   }
-  const { stdout } = spawnSync('ps', ['-Ao', 'pid=,ppid=,pgid='], { encoding: 'utf8' });
+  const { stdout } = spawnSync('ps', ['-Ao', 'pid=,ppid=,pgid='], {
+    encoding: 'utf8',
+    timeout: 1_000,
+  });
   for (const line of (stdout ?? '').split('\n')) {
     const [pid, parent, group] = line.trim().split(/\s+/);
     if (group) add(pid, parent, group);
   }
   return processes;
+}
+
+function readProcessIds(): string[] {
+  try {
+    return readdirSync('/proc').filter((name) => /^\d+$/.test(name));
+  } catch {
+    return [];
+  }
 }
 
 /** The process `root` and its descendants, as pairs of process ID and group ID. */
@@ -189,23 +212,10 @@ function processTree(processes: ProcessTable, root: number | undefined): [number
  */
 export class ForegroundQueue {
   private last: Promise<unknown> = Promise.resolve();
-  private activeRunDir: string | null = null;
 
-  /** `runDir` is the project whose tests the task runs, or null when it runs none. */
-  enqueue<T>(runDir: string | null, task: () => Promise<T>): Promise<T> {
-    const result = this.last.then(async () => {
-      this.activeRunDir = runDir;
-      try {
-        return await task();
-      } finally {
-        this.activeRunDir = null;
-      }
-    });
+  enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const result = this.last.then(task);
     this.last = result.catch(() => {});
     return result;
-  }
-
-  isRunning(dir: string): boolean {
-    return this.activeRunDir === dir;
   }
 }

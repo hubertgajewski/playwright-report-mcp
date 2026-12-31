@@ -7,7 +7,7 @@
  * browser is not present in the local browser cache. In CI this is an error.
  */
 
-import { afterAll, assert, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, assert, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   Client,
   ProtocolErrorCode,
@@ -833,20 +833,32 @@ describe.skipIf(SKIP)('concurrent runs', () => {
 
   const sleepingTest = (ms: number) =>
     `import { test } from '@playwright/test';
-test('sleeps', () => new Promise((resolve) => setTimeout(resolve, ${ms})));`;
+import { writeFileSync } from 'fs';
+test('sleeps', async () => {
+  writeFileSync('started', '');
+  await new Promise((resolve) => setTimeout(resolve, ${ms}));
+});`;
+  const waitForFile = (file: string) =>
+    vi.waitFor(() => assert(existsSync(file), `${file} is missing`), {
+      timeout: 20_000,
+      interval: 100,
+    });
 
   it.concurrent.each([
     { tool: 'run_tests', slow: sleepingTest(SLOW_MS) },
     {
       tool: 'list_tests',
       slow: `import { test } from '@playwright/test';
+import { writeFileSync } from 'fs';
+writeFileSync('started', '');
 Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${SLOW_MS});
 test('loads slowly', () => {});`,
     },
   ])(
     'stops a background run on time and reports its status during $tool',
     async ({ tool, slow }) => {
-      await withProjects({ stuck: sleepingTest(120_000), slow }, async (server) => {
+      await withProjects({ stuck: sleepingTest(120_000), slow }, async (server, root) => {
+        const launchedAt = Date.now();
         const started = parseResult(
           await server.callTool({
             name: 'run_tests',
@@ -865,11 +877,16 @@ test('loads slowly', () => {});`,
             { timeout: 80_000 }
           )
           .finally(() => (foregroundDone = true));
+        // A failed assertion below closes the server, which rejects this call.
+        foreground.catch(() => {});
+        await waitForFile(join(root, 'slow', 'started'));
+        expect(Date.now() - launchedAt).toBeLessThan(10_000);
 
         const status = await finishedStatus(server, started.runId);
         expect(foregroundDone).toBe(false);
         expect(status.state).toBe('timedOut');
         expect(status.elapsedMs).toBeLessThan(15_000);
+        expect(Date.now() - launchedAt).toBeLessThan(16_000);
         expect((await foreground).isError).toBeFalsy();
       });
     },
@@ -899,7 +916,8 @@ test('logs', async () => {
         };
 
         const foreground = [run(true), run(true)];
-        while (!existsSync(log)) await delay(100);
+        for (const call of foreground) call.catch(() => {});
+        await waitForFile(log);
         expect(errorText(await run(false))).toContain('A foreground Playwright run is active');
         for (const result of await Promise.all(foreground)) {
           expect(parseResult(result).stats).toMatchObject({ expected: 1, unexpected: 0 });

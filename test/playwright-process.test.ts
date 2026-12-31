@@ -71,9 +71,33 @@ describe('runPlaywright', () => {
     );
     expect(await result).toMatchObject({
       timedOut: false,
-      error: { message: 'stdout is larger than 10 MB' },
+      error: { message: 'the output is larger than 10 MB' },
     });
   });
+
+  it.each([
+    { name: 'bytes instead of characters', script: `process.stdout.write('é'.repeat(6e6));` },
+    {
+      name: 'both streams together',
+      script: `process.stdout.write('x'.repeat(6e6)); process.stderr.write('x'.repeat(6e6));`,
+    },
+  ])('counts $name for the output limit', async ({ script }) => {
+    const { result } = run(script);
+    expect((await result).error?.message).toBe('the output is larger than 10 MB');
+  });
+
+  it('keeps the output error when the timeout passes while the command stops', async () => {
+    const { result } = run(
+      `process.on('SIGINT', () => {});
+       process.stdout.write('x'.repeat(11 * 1024 * 1024));
+       setInterval(() => {}, 1000);`,
+      2_000
+    );
+    expect(await result).toMatchObject({
+      timedOut: false,
+      error: { message: 'the output is larger than 10 MB' },
+    });
+  }, 15_000);
 
   // The child leads a process group of its own, like a browser or the web server, and
   // its own child shares that group. None of them stops by itself.
@@ -189,34 +213,14 @@ describe('ForegroundQueue', () => {
       };
 
     const results = await Promise.allSettled([
-      queue.enqueue('/a', task('first', true)),
-      queue.enqueue(null, task('second')),
-      queue.enqueue('/a', task('third')),
+      queue.enqueue(task('first', true)),
+      queue.enqueue(task('second')),
+      queue.enqueue(task('third')),
     ]);
 
     expect(results.map(({ status }) => status)).toEqual(['rejected', 'fulfilled', 'fulfilled']);
     expect(events).toEqual(
       ['first', 'second', 'third'].flatMap((name) => [`${name} starts`, `${name} ends`])
     );
-  });
-
-  it('reports a project as running only while its own task runs', async () => {
-    const queue = new ForegroundQueue();
-    const seen: boolean[][] = [];
-    const look = async () => void seen.push(['/a', '/b'].map((dir) => queue.isRunning(dir)));
-
-    await Promise.all([
-      queue.enqueue('/a', look),
-      queue.enqueue(null, look),
-      queue.enqueue('/b', look),
-    ]);
-    await look();
-
-    expect(seen).toEqual([
-      [true, false],
-      [false, false],
-      [false, true],
-      [false, false],
-    ]);
   });
 });

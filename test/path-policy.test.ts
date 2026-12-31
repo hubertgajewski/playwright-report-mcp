@@ -306,6 +306,30 @@ describe('workingDirectory — symlink-based allowlist bypass (security)', () =>
     expect(spawnSyncMock).not.toHaveBeenCalled();
   });
 
+  it.each(['run_tests', 'list_tests'])(
+    'checks the workingDirectory of a waiting %s call when its turn comes',
+    async (name) => {
+      const args = { name, arguments: { workingDirectory: 'test/fixtures/symlink-escape' } };
+      mkdirSync(symlinkPath);
+      let replaced = false;
+      spawnSyncMock.mockClear();
+      spawnSyncMock.mockImplementationOnce(() => {
+        rmSync(symlinkPath, { recursive: true });
+        replaced = trySymlink(escapeTarget, symlinkPath);
+        return spawnSyncResult({ stdout: '{"suites":[]}' });
+      });
+
+      const [, waiting] = await Promise.all([client.callTool(args), client.callTool(args)]);
+
+      // Without symlink support, the directory is missing instead.
+      expect(waiting.isError).toBe(true);
+      if (replaced) {
+        expect((waiting.content as TextContent[])[0].text).toContain('resolves via symlink');
+      }
+      expect(spawnSyncMock).toHaveBeenCalledTimes(1);
+    }
+  );
+
   // A symlink whose target is still inside the allowlist (e.g. a convenience
   // link within the same project) must continue to work.
   it('accepts a symlink whose target is inside the allowlist', async () => {
