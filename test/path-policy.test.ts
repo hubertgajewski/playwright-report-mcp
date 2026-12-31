@@ -1,6 +1,7 @@
 import {
   accessSync,
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -10,7 +11,7 @@ import {
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
-import { isInside, resolveContainedRealPath } from '../src/path-policy.js';
+import { isInside, isSameDir, resolveContainedRealPath } from '../src/path-policy.js';
 import {
   ALLOWED_DIRS,
   client,
@@ -50,6 +51,25 @@ describe('isInside — segment-level containment', () => {
 
   it('rejects a fully disjoint path', () => {
     expect(isInside('/a/b', '/c/d')).toBe(false);
+  });
+});
+
+describe('isSameDir', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pw-report-mcp-same-'));
+  const project = join(root, 'Project');
+  const otherCase = join(root, 'project');
+  mkdirSync(project);
+
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it('compares spellings in the way the file system does', () => {
+    expect(isSameDir(project, project)).toBe(true);
+    expect(isSameDir(project, otherCase)).toBe(existsSync(otherCase));
+  });
+
+  it('tells different and missing directories apart', () => {
+    expect(isSameDir(project, root)).toBe(false);
+    expect(isSameDir(project, join(root, 'missing'))).toBe(false);
   });
 });
 

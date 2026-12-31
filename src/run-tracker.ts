@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
 import { errorMessage } from './errors.js';
+import { isSameDir } from './path-policy.js';
 import { spawnPlaywright, startTimeout, stopPlaywright } from './playwright-process.js';
 import {
   readLastReport,
@@ -110,7 +111,7 @@ export class RunTracker {
 
   /** Two runs of one project would overwrite each other's results. */
   activeRunError(cwd: string): string | null {
-    const active = this.activeRuns().find((run) => run.cwd === cwd);
+    const active = this.activeRuns().find((run) => isSameDir(run.cwd, cwd));
     if (!active) return null;
     return (
       `A Playwright run is already running for workingDirectory "${cwd}" ` +
@@ -330,7 +331,7 @@ export class RunTracker {
   latestRunForDir(cwd: string): TrackedRun | null {
     let latest: TrackedRun | null = null;
     for (const run of this.runs.values()) {
-      if (run.cwd !== cwd) continue;
+      if (!isSameDir(run.cwd, cwd)) continue;
       latest = run;
     }
     return latest;

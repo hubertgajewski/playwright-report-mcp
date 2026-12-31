@@ -963,10 +963,12 @@ test('logs', async () => {
 });`;
       await withProjects({ project: spec }, async (server, root) => {
         const log = join(root, 'project', 'log.txt');
-        const run = (wait: boolean) =>
+        // The same directory where the file system ignores case, as on macOS and Windows.
+        const alias = existsSync(join(root, 'PROJECT')) ? 'PROJECT' : 'project';
+        const run = (wait: boolean, workingDirectory = 'project') =>
           server.callTool({
             name: 'run_tests',
-            arguments: { workingDirectory: 'project', wait, format: 'json' },
+            arguments: { workingDirectory, wait, format: 'json' },
           });
         const errorText = (result: Awaited<ReturnType<typeof run>>) => {
           expect(result.isError).toBe(true);
@@ -976,13 +978,15 @@ test('logs', async () => {
         const foreground = [run(true), run(true)];
         for (const call of foreground) call.catch(() => {});
         await waitForFile(log);
-        expect(errorText(await run(false))).toContain('A foreground Playwright run is active');
+        expect(errorText(await run(false, alias))).toContain(
+          'A foreground Playwright run is active'
+        );
         for (const result of await Promise.all(foreground)) {
           expect(parseResult(result).stats).toMatchObject({ expected: 1, unexpected: 0 });
         }
 
         const { runId } = parseResult(await run(false));
-        expect(errorText(await run(true))).toContain(runId);
+        expect(errorText(await run(true, alias))).toContain(runId);
         expect((await finishedStatus(server, runId)).state).toBe('completed');
         expect(readFileSync(log, 'utf8')).toBe('start end '.repeat(3));
       });

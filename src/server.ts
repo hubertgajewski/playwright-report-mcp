@@ -18,7 +18,7 @@ import { validateEnvOverrides } from './env-policy.js';
 import { errorMessage } from './errors.js';
 import { groupFailures } from './failure-groups.js';
 import { loadPackageMeta, type PackageMeta } from './package-meta.js';
-import { resolveContainedRealPath, resolveWorkingDir } from './path-policy.js';
+import { isSameDir, resolveContainedRealPath, resolveWorkingDir } from './path-policy.js';
 import {
   exactFileFilter,
   findPlaywrightCli,
@@ -442,7 +442,7 @@ export function createServer(options: CreateServerOptions = {}) {
 
           const effectiveTimeout = timeout ?? 300_000;
           if (wait === false) {
-            if (foregroundRunDir === wd.dir) {
+            if (foregroundRunDir && isSameDir(foregroundRunDir, wd.dir)) {
               return err(
                 `A foreground Playwright run is active for workingDirectory "${wd.dir}". ` +
                   `Wait for it to finish before starting another run there.`
@@ -526,7 +526,7 @@ export function createServer(options: CreateServerOptions = {}) {
         if (!run) return err(`Unknown runId: ${runId}`);
         if (workingDirectory !== undefined) {
           return withWorkingDir(config, workingDirectory, (wd) => {
-            if (wd.dir !== run.cwd) {
+            if (!isSameDir(wd.dir, run.cwd)) {
               return err(
                 `workingDirectory "${wd.dir}" does not match runId ${runId} workingDirectory "${run.cwd}".`
               );

@@ -25,6 +25,19 @@ export function canonicalize(p: string): string {
 }
 
 /**
+ * Whether two paths name the same directory, also when their spelling differs only in
+ * case and the file system ignores it. `realpathSync` keeps the case of its input.
+ */
+export function isSameDir(a: string, b: string): boolean {
+  if (a === b) return true;
+  try {
+    return realpathSync.native(a) === realpathSync.native(b);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Segment-level containment check. Returns true when `child` equals `parent`
  * or is a descendant of it. Rejects sibling-name bypasses (`/a/b` does not
  * contain `/a/bextra`) by going through path.relative rather than a raw
