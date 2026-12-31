@@ -374,6 +374,8 @@ After:
 
 When a run exceeds its `timeout`, the server stops Playwright together with its test workers, browsers, and `webServer`. On macOS and Linux, Playwright first gets 3 seconds to shut down by itself, as with Ctrl+C. It can then write its reports, in which the tests that did not run count as skipped. On Windows, it is stopped immediately.
 
+The server stops active runs in the same way when it closes, for example because you quit the MCP client. Playwright then gets 1 second instead of 3. If the server itself is killed, its runs continue.
+
 #### Simultaneous runs
 
 The server never runs the tests of one `workingDirectory` twice at the same time:

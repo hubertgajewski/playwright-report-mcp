@@ -3,9 +3,14 @@ import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 
 const STOP_GRACE_MS = 3_000;
+// Clients kill a server that does not exit soon, often about 2 seconds later.
+const SHUTDOWN_GRACE_MS = 1_000;
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 // Node.js runs a timer with a longer delay immediately.
 const MAX_TIMER_MS = 2 ** 31 - 1;
+
+const running = new Set<ChildProcess>();
+let shuttingDown = false;
 
 export interface PlaywrightResult {
   status: number | null;
@@ -22,12 +27,18 @@ export function spawnPlaywright(
   env: NodeJS.ProcessEnv,
   detached = false
 ) {
-  return spawn(cmd[0], cmd.slice(1), {
+  if (shuttingDown) throw new Error('the server is shutting down');
+  const child = spawn(cmd[0], cmd.slice(1), {
     cwd,
     env,
     detached,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  running.add(child);
+  const remove = () => running.delete(child);
+  child.once('close', remove);
+  child.once('error', remove);
+  return child;
 }
 
 export function startTimeout(callback: () => void, timeoutMs: number) {
@@ -97,7 +108,7 @@ export function runPlaywright(
  * Stop Playwright and everything it started: test workers, browsers, and the
  * `webServer` of the project.
  */
-export function stopPlaywright(child: ChildProcess) {
+export function stopPlaywright(child: ChildProcess, graceMs = STOP_GRACE_MS) {
   const hasExited = () => child.exitCode !== null || child.signalCode !== null;
   // A process that outlives Playwright can keep the inherited output open, which would
   // delay the `close` event of the child.
@@ -141,13 +152,25 @@ export function stopPlaywright(child: ChildProcess) {
   };
   // As with Ctrl+C, Playwright closes browsers, stops the `webServer`, and writes its
   // reports. It cannot do so while a test blocks its worker.
-  const grace = setTimeout(killRemaining, STOP_GRACE_MS);
+  const grace = setTimeout(killRemaining, graceMs);
   if (hasExited()) {
     killRemaining();
     return;
   }
   child.once('exit', killRemaining);
   child.kill('SIGINT');
+}
+
+/** Stop all active runs and start no others. Resolves when they have ended. */
+export async function shutDownPlaywright(): Promise<void> {
+  shuttingDown = true;
+  await Promise.all(
+    [...running].map((child) => {
+      const closed = new Promise((resolve) => child.once('close', resolve));
+      stopPlaywright(child, SHUTDOWN_GRACE_MS);
+      return closed;
+    })
+  );
 }
 
 function forceKill(pid: number) {
