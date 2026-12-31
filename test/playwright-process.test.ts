@@ -1,0 +1,170 @@
+import { afterAll, describe, expect, it } from 'vitest';
+import { setTimeout as delay } from 'timers/promises';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { ForegroundQueue, runPlaywright, startTimeout } from '../src/playwright-process.js';
+
+const isAlive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const directories: string[] = [];
+
+afterAll(() => {
+  for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function run(script: string, timeoutMs = 30_000) {
+  const cwd = mkdtempSync(join(tmpdir(), 'playwright-process-'));
+  directories.push(cwd);
+  const result = runPlaywright([process.execPath, '-e', script], cwd, timeoutMs, process.env);
+  return { cwd, result };
+}
+
+describe('runPlaywright', () => {
+  it('returns the exit code and the complete output', async () => {
+    const { result } = run(
+      `process.stdout.write('é'.repeat(200_000)); process.stderr.write('warning'); process.exitCode = 3;`
+    );
+    expect(await result).toEqual({
+      status: 3,
+      signal: null,
+      stdout: 'é'.repeat(200_000),
+      stderr: 'warning',
+      timedOut: false,
+      error: undefined,
+    });
+  });
+
+  it('reports a command that cannot start', async () => {
+    const result = await runPlaywright(['/does/not/exist'], tmpdir(), 30_000, process.env);
+    expect(result).toMatchObject({ status: null, timedOut: false });
+    expect(result.error?.message).toContain('ENOENT');
+  });
+
+  it('reports arguments that cannot be passed to a process', async () => {
+    const cmd = [process.execPath, 'null\0byte'];
+    const result = await runPlaywright(cmd, tmpdir(), 30_000, process.env);
+    expect(result.error?.message).toContain('null bytes');
+  });
+
+  it('stops a command that writes too much output', async () => {
+    const { result } = run(
+      `const chunk = 'x'.repeat(1024 * 1024);
+       const write = () => process.stdout.write(chunk, write);
+       write();`
+    );
+    expect(await result).toMatchObject({
+      timedOut: false,
+      error: { message: 'stdout is larger than 10 MB' },
+    });
+  });
+
+  // The child leads a process group of its own, like a browser or the web server, and
+  // its own child shares that group. None of them stops by itself.
+  const spawnBusyTree = `
+    const { spawn } = require('child_process');
+    const busy = "require('fs').writeFileSync('grandchild', String(process.pid)); for (;;);";
+    const middle = "require('child_process').spawn(process.execPath, ['-e', " +
+      JSON.stringify(busy) + "], { stdio: 'ignore' });" +
+      "require('fs').writeFileSync('child', String(process.pid)); setInterval(() => {}, 1000);";
+    spawn(process.execPath, ['-e', middle], {
+      detached: process.platform !== 'win32',
+      stdio: 'ignore',
+    });
+    setInterval(() => {}, 1000);`;
+
+  it.concurrent.each([
+    { name: 'ignores SIGINT', onSigint: '() => {}' },
+    { name: 'exits on SIGINT without its children', onSigint: '() => process.exit(130)' },
+  ])(
+    'stops every descendant of a command that $name',
+    async ({ onSigint }) => {
+      const { cwd, result } = run(`process.on('SIGINT', ${onSigint}); ${spawnBusyTree}`, 5_000);
+      const outcome = await result;
+      expect(outcome.timedOut).toBe(true);
+
+      const files = ['child', 'grandchild'].map((name) => join(cwd, name));
+      expect(files.map((file) => existsSync(file))).toEqual([true, true]);
+      const pids = files.map((file) => Number(readFileSync(file, 'utf8')));
+      const deadline = Date.now() + 5_000;
+      while (pids.some(isAlive) && Date.now() < deadline) await delay(50);
+      const alive = pids.filter(isAlive);
+      for (const pid of alive) process.kill(pid, 'SIGKILL');
+      expect(alive).toEqual([]);
+    },
+    30_000
+  );
+
+  it.skipIf(process.platform === 'win32')('lets the command shut down by itself', async () => {
+    const { result } = run(
+      `process.on('SIGINT', () => { console.log('cleaned up'); process.exit(130); });
+       setInterval(() => {}, 1000);`,
+      1_000
+    );
+    expect(await result).toMatchObject({ status: 130, timedOut: true });
+  });
+});
+
+describe('startTimeout', () => {
+  it('does not fire at once for a delay that is too long for Node.js', async () => {
+    let fired = false;
+    const timeout = startTimeout(() => (fired = true), 2 ** 31);
+    await delay(50);
+    clearTimeout(timeout);
+    expect(fired).toBe(false);
+  });
+});
+
+describe('ForegroundQueue', () => {
+  it('runs tasks in order, one at a time, and continues after a failure', async () => {
+    const queue = new ForegroundQueue();
+    const events: string[] = [];
+    const task =
+      (name: string, fails = false) =>
+      async () => {
+        events.push(`${name} starts`);
+        await delay(10);
+        events.push(`${name} ends`);
+        if (fails) throw new Error(name);
+        return name;
+      };
+
+    const results = await Promise.allSettled([
+      queue.enqueue('/a', task('first', true)),
+      queue.enqueue(null, task('second')),
+      queue.enqueue('/a', task('third')),
+    ]);
+
+    expect(results.map(({ status }) => status)).toEqual(['rejected', 'fulfilled', 'fulfilled']);
+    expect(events).toEqual(
+      ['first', 'second', 'third'].flatMap((name) => [`${name} starts`, `${name} ends`])
+    );
+  });
+
+  it('reports a project as running only while its own task runs', async () => {
+    const queue = new ForegroundQueue();
+    const seen: boolean[][] = [];
+    const look = async () => void seen.push(['/a', '/b'].map((dir) => queue.isRunning(dir)));
+
+    await Promise.all([
+      queue.enqueue('/a', look),
+      queue.enqueue(null, look),
+      queue.enqueue('/b', look),
+    ]);
+    await look();
+
+    expect(seen).toEqual([
+      [true, false],
+      [false, false],
+      [false, true],
+      [false, false],
+    ]);
+  });
+});

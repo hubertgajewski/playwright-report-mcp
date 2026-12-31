@@ -280,7 +280,7 @@ Runs the Playwright test suite and returns structured pass/fail results.
 | `spec`             | string (optional)  | Spec file path relative to the project directory, e.g. `tests/login.spec.ts`. Must stay within the project directory.                                                                                                                                                                                                              |
 | `browser`          | enum (optional)    | `Chromium`, `Firefox`, `Webkit`, `Mobile Chrome`, `Mobile Safari`                                                                                                                                                                                                                                                                  |
 | `tag`              | string (optional)  | Tag filter, e.g. `@smoke`                                                                                                                                                                                                                                                                                                          |
-| `timeout`          | integer (optional) | Timeout in milliseconds for the whole test run. Defaults to `300000` (5 min). Use a larger value for long suites or a smaller one to fail fast. When the run is killed by this timeout, the tool returns an explicit error rather than a generic non-zero exit.                                                                    |
+| `timeout`          | integer (optional) | Timeout in milliseconds for the whole test run. Defaults to `300000` (5 min). Use a larger value for long suites or a smaller one to fail fast. When the run is killed by this timeout, the tool returns an explicit error rather than a generic non-zero exit. See [Timeouts](#timeouts).                                         |
 | `wait`             | boolean (optional) | Wait for completion before returning. Defaults to `true`. Set to `false` to start a background run and poll it with `get_run_status`.                                                                                                                                                                                              |
 | `updateSnapshots`  | enum (optional)    | Update snapshot baselines. One of `all`, `changed`, `missing`, `none`. Playwright's default is `missing`; `changed` updates differing + missing. Omit to leave existing baselines alone.                                                                                                                                           |
 | `headed`           | boolean (optional) | Run with a visible browser window. Omitting or setting `false` leaves `playwright.config.ts` intact — Playwright has no `--no-headed` flag, so `false` does not force headless when the config sets headed.                                                                                                                        |
@@ -370,6 +370,22 @@ After:
 
 `get_failed_tests` failures with `"detail": "full"` change the same way. To migrate, read `errors` where you read `error`. An empty array means no error was recorded, but `errors` can be non-empty where 3.x returned `"error": null`, because messages in the report's `errors` list are used even when the singular error has none. Entries can include a code frame and stack, so do not compare `errors[0]` with the 3.x `error` text. To keep a single error, use the default detail instead.
 
+#### Timeouts
+
+When a run exceeds its `timeout`, the server stops Playwright together with its test workers, browsers, and `webServer`. On macOS and Linux, Playwright first gets 3 seconds to shut down by itself, as with Ctrl+C. It can then write reports that cover only the tests that ran before the timeout. On Windows, it is stopped immediately.
+
+#### Simultaneous runs
+
+The server never runs the tests of one `workingDirectory` twice at the same time:
+
+| Active run | You start  | Result                                               |
+| ---------- | ---------- | ---------------------------------------------------- |
+| Foreground | Foreground | The second run waits for the first one to finish.    |
+| Foreground | Background | An error. Start the run again after the first one.   |
+| Background | Either     | An error with the `runId` of the active run to poll. |
+
+Foreground `run_tests` and `list_tests` calls run one at a time, also across directories. The `timeout` of a waiting call starts when its turn comes. Background runs and `get_run_status` do not wait for them.
+
 #### Background launch
 
 When `wait` is `false`, returns immediately with the same fields as a `get_run_status` poll of the new run at the same `detail` (see [Status detail](#status-detail)). The default `progress` response contains `runId`, `state`, `elapsedMs`, `progress`, `exitCode`, `error`, and `stats`, plus `signal` only when set. As JSON:
@@ -395,7 +411,7 @@ Tokens per background launch response (`o200k_base`):
 | Compact JSON, `full`     |    202 |         — |
 | Compact JSON, `progress` |     60 |     70.3% |
 
-Poll `get_run_status` with that `runId` until `state` is `completed`, `failed`, or `timedOut`. Polls exclude raw stdout and stderr. The server allows one active tracked run per working directory, caps active tracked runs globally, and keeps a bounded history of recent terminal runs, so very old `runId` values can expire.
+Poll `get_run_status` with that `runId` until `state` is `completed`, `failed`, or `timedOut`. Polls exclude raw stdout and stderr. The server allows one active run per working directory (see [Simultaneous runs](#simultaneous-runs)), caps active tracked runs globally, and keeps a bounded history of recent terminal runs, so very old `runId` values can expire.
 
 ### `get_run_status`
 
@@ -430,7 +446,7 @@ Live progress works with `line`, `list`, `dot`, JSON alone, and combinations suc
 
 - Both counts are `null` until Playwright reports the selected suite.
 - `total` is the number of selected tests. `current` counts tests that have started, once per test across workers and retries. The last test can still be running when the counts match. Use `state` to check for completion.
-- When a fresh final JSON report is available, both counts equal the sum of passed, failed, skipped, and flaky tests.
+- When a fresh final JSON report is available, both counts equal the sum of passed, failed, skipped, and flaky tests. A `timedOut` run keeps its last live counts.
 
 If your environment already sets `PW_TEST_REPORTER` or Playwright lacks that hook, the server falls back to `line` output when available. That fallback can count retry attempts.
 

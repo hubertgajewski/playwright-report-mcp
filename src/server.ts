@@ -1,5 +1,4 @@
 import { McpServer } from '@modelcontextprotocol/server';
-import { spawnSync } from 'child_process';
 import { closeSync, constants, fstatSync, openSync } from 'fs';
 import { readUpTo } from './bounded-read.js';
 import { stripVTControlCharacters } from 'node:util';
@@ -26,6 +25,7 @@ import {
   windowsFileFilter,
   playwrightEnv,
 } from './playwright-cli.js';
+import { ForegroundQueue, runPlaywright, type PlaywrightResult } from './playwright-process.js';
 import {
   collectFailedSpecs,
   collectSpecs,
@@ -43,16 +43,6 @@ import {
   type PwReport,
 } from './results.js';
 import { RUN_STATUS_DETAIL_LEVELS, RunTracker } from './run-tracker.js';
-
-function runPlaywright(cmd: string[], cwd: string, timeoutMs: number, env: NodeJS.ProcessEnv) {
-  return spawnSync(cmd[0], cmd.slice(1), {
-    cwd,
-    env,
-    encoding: 'utf8',
-    timeout: timeoutMs,
-    maxBuffer: 10 * 1024 * 1024,
-  });
-}
 
 /** The command prefix and environment that start the Playwright CLI for `dir`. */
 function preparePlaywright(
@@ -222,11 +212,9 @@ const envField = z
     'Environment variable overrides for the Playwright child process. Each key must be listed in PW_ALLOWED_ENV. Dangerous names (NODE_*, NPM_CONFIG_*, PATH, proxies, secrets) are always rejected.'
   );
 
-function spawnFailure(result: ReturnType<typeof runPlaywright>, timeoutMessage: string) {
+function spawnFailure(result: PlaywrightResult, timeoutMessage: string) {
+  if (result.timedOut) return err(timeoutMessage);
   if (result.error) {
-    // Node's spawnSync({ timeout }) populates BOTH error.code='ETIMEDOUT' and signal='SIGTERM'
-    // when the timer fires, so this check must precede the generic spawn-failure branch.
-    if ('code' in result.error && result.error.code === 'ETIMEDOUT') return err(timeoutMessage);
     return err(`Failed to spawn Playwright: ${result.error.message}`);
   }
   if (result.status === null && result.signal) {
@@ -324,6 +312,7 @@ export function createServer(options: CreateServerOptions = {}) {
   const pkg = options.packageMeta ?? loadPackageMeta();
   const server = new McpServer({ name: pkg.name, version: pkg.version });
   const runTracker = new RunTracker(config);
+  const foreground = new ForegroundQueue();
 
   const workingDirectoryField = z
     .string()
@@ -451,6 +440,12 @@ export function createServer(options: CreateServerOptions = {}) {
 
         const effectiveTimeout = timeout ?? 300_000;
         if (wait === false) {
+          if (foreground.isRunning(wd.dir)) {
+            return err(
+              `A foreground Playwright run is active for workingDirectory "${wd.dir}". ` +
+                `Wait for it to finish before starting another run there.`
+            );
+          }
           const started = runTracker.startTrackedRun(
             cmd,
             wd.dir,
@@ -472,25 +467,30 @@ export function createServer(options: CreateServerOptions = {}) {
           return err('detail "progress" applies only to background runs (wait: false).');
         }
 
-        const result = runPlaywright(cmd, wd.dir, effectiveTimeout, playwright.env);
-        const failure = spawnFailure(
-          result,
-          `Playwright test run exceeded the ${effectiveTimeout}ms timeout and was killed.`
-        );
-        if (failure) return failure;
+        return foreground.enqueue(wd.dir, async () => {
+          const active = runTracker.activeRunError(wd.dir);
+          if (active) return err(active);
 
-        const report = readReportOrError(config, wd.dir, {
-          missing: `Test run completed but results.json was not found.\nstderr: ${result.stderr ?? ''}`,
-          invalid: (error) =>
-            `Test run completed but results.json was invalid: ${error}\nstderr: ${result.stderr ?? ''}`,
+          const result = await runPlaywright(cmd, wd.dir, effectiveTimeout, playwright.env);
+          const failure = spawnFailure(
+            result,
+            `Playwright test run exceeded the ${effectiveTimeout}ms timeout and was killed.`
+          );
+          if (failure) return failure;
+
+          const report = readReportOrError(config, wd.dir, {
+            missing: `Test run completed but results.json was not found.\nstderr: ${result.stderr ?? ''}`,
+            invalid: (error) =>
+              `Test run completed but results.json was invalid: ${error}\nstderr: ${result.stderr ?? ''}`,
+          });
+          if (!report.ok) return report.response;
+
+          return ok(
+            summarizeRunReport(report.report, result.status ?? -1, detail ?? 'failures'),
+            runReportCsv,
+            { format, pretty }
+          );
         });
-        if (!report.ok) return report.response;
-
-        return ok(
-          summarizeRunReport(report.report, result.status ?? -1, detail ?? 'failures'),
-          runReportCsv,
-          { format, pretty }
-        );
       });
     }
   );
@@ -868,13 +868,15 @@ export function createServer(options: CreateServerOptions = {}) {
           'Pass either tag or grep, not both. To match a tag and a title, use grep alone.'
         );
       }
-      return withWorkingDir(config, workingDirectory, (wd) => {
+      return withWorkingDir(config, workingDirectory, async (wd) => {
         const playwright = preparePlaywright(config, wd.dir, env);
         if ('error' in playwright) return err(playwright.error);
 
         const fileFilter = spec && process.platform === 'win32' ? windowsFileFilter(spec) : spec;
         const args = listTestsArgs({ tag, project, spec: fileFilter, grep, grepInvert });
-        const result = runPlaywright([...playwright.cmd, ...args], wd.dir, timeout, playwright.env);
+        const result = await foreground.enqueue(null, () =>
+          runPlaywright([...playwright.cmd, ...args], wd.dir, timeout, playwright.env)
+        );
         const failure = spawnFailure(
           result,
           `Listing Playwright tests exceeded the ${timeout}ms timeout and was killed.`

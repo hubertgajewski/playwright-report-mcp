@@ -1,0 +1,199 @@
+import { spawn, spawnSync, type ChildProcess } from 'child_process';
+import { readdirSync, readFileSync } from 'fs';
+import { join } from 'path';
+
+const STOP_GRACE_MS = 3_000;
+const MAX_OUTPUT_LENGTH = 10 * 1024 * 1024;
+// Node.js runs a timer with a longer delay immediately.
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+export interface PlaywrightResult {
+  status: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  error?: Error;
+}
+
+export function spawnPlaywright(
+  cmd: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  detached = false
+) {
+  return spawn(cmd[0], cmd.slice(1), {
+    cwd,
+    env,
+    detached,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+export function startTimeout(callback: () => void, timeoutMs: number) {
+  return setTimeout(callback, Math.min(timeoutMs, MAX_TIMER_MS));
+}
+
+/** Run Playwright to the end without blocking the server. */
+export function runPlaywright(
+  cmd: string[],
+  cwd: string,
+  timeoutMs: number,
+  env: NodeJS.ProcessEnv
+): Promise<PlaywrightResult> {
+  return new Promise((resolve) => {
+    const output = { stdout: '', stderr: '' };
+    let timedOut = false;
+    let error: Error | undefined;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const finish = (status: number | null, signal: NodeJS.Signals | null) => {
+      clearTimeout(timeout);
+      resolve({ status, signal, ...output, timedOut, error });
+    };
+
+    let child: ReturnType<typeof spawnPlaywright>;
+    try {
+      child = spawnPlaywright(cmd, cwd, env);
+    } catch (e) {
+      error = e as Error;
+      finish(null, null);
+      return;
+    }
+
+    for (const name of ['stdout', 'stderr'] as const) {
+      child[name].setEncoding('utf8').on('data', (chunk: string) => {
+        if (error) return;
+        output[name] += chunk;
+        if (output[name].length > MAX_OUTPUT_LENGTH) {
+          error = new Error(`${name} is larger than 10 MB`);
+          stopPlaywright(child);
+        }
+      });
+    }
+    child.once('error', (e) => {
+      error ??= e;
+      finish(null, null);
+    });
+    child.once('close', finish);
+    // A stopped run is over when Playwright exits, even if its output stays open.
+    child.once('exit', (status, signal) => {
+      if (timedOut || error) finish(status, signal);
+    });
+    timeout = startTimeout(() => {
+      timedOut = true;
+      stopPlaywright(child);
+    }, timeoutMs);
+  });
+}
+
+/**
+ * Stop Playwright and everything it started: test workers, browsers, and the
+ * `webServer` of the project.
+ */
+export function stopPlaywright(child: ChildProcess) {
+  if (process.platform === 'win32') {
+    // Windows has no signal that lets Playwright shut down by itself. The process
+    // tree can be found only while Playwright is running.
+    const taskkill = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
+    if (child.pid) {
+      spawnSync(taskkill, ['/pid', String(child.pid), '/T', '/F'], { timeout: STOP_GRACE_MS });
+    }
+    child.kill('SIGKILL');
+    return;
+  }
+
+  // Processes that outlive Playwright can no longer be found through their parent.
+  const known = processTree(listProcesses(), child.pid);
+  const killRemaining = () => {
+    clearTimeout(grace);
+    const current = listProcesses();
+    const running = child.exitCode === null && child.signalCode === null;
+    const tree = running ? processTree(current, child.pid) : [];
+    for (const [pid, group] of new Map([...known, ...tree])) {
+      if (pid === group) {
+        // Browsers and the `webServer` lead process groups of their own.
+        forceKill(-pid);
+      } else if (current.get(pid)?.group === group) {
+        forceKill(pid);
+      }
+    }
+    child.kill('SIGKILL');
+  };
+  // As with Ctrl+C, Playwright closes browsers, stops the `webServer`, and writes its
+  // reports. It cannot do so while a test blocks its worker.
+  const grace = setTimeout(killRemaining, STOP_GRACE_MS);
+  child.once('exit', killRemaining);
+  child.kill('SIGINT');
+}
+
+function forceKill(pid: number) {
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // The process has already exited.
+  }
+}
+
+type ProcessTable = Map<number, { parent: number; group: number }>;
+
+function listProcesses(): ProcessTable {
+  const processes: ProcessTable = new Map();
+  const add = (pid: string, parent: string, group: string) =>
+    processes.set(Number(pid), { parent: Number(parent), group: Number(group) });
+
+  if (process.platform === 'linux') {
+    // Slim container images have no `ps`.
+    for (const pid of readdirSync('/proc').filter((name) => /^\d+$/.test(name))) {
+      try {
+        const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+        // "pid (name) state parent group …", where the name can contain anything.
+        const [, parent, group] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+        add(pid, parent, group);
+      } catch {
+        // The process has already exited.
+      }
+    }
+    return processes;
+  }
+  const { stdout } = spawnSync('ps', ['-Ao', 'pid=,ppid=,pgid='], { encoding: 'utf8' });
+  for (const line of (stdout ?? '').split('\n')) {
+    const [pid, parent, group] = line.trim().split(/\s+/);
+    if (group) add(pid, parent, group);
+  }
+  return processes;
+}
+
+/** The process `root` and its descendants, as pairs of process ID and group ID. */
+function processTree(processes: ProcessTable, root: number | undefined): [number, number][] {
+  const info = root === undefined ? undefined : processes.get(root);
+  if (root === undefined || !info) return [];
+  const children = [...processes].filter(([, { parent }]) => parent === root);
+  return [[root, info.group], ...children.flatMap(([pid]) => processTree(processes, pid))];
+}
+
+/**
+ * Runs foreground commands one at a time, in the order they arrive, so that they
+ * neither overload the machine nor overwrite each other's results.
+ */
+export class ForegroundQueue {
+  private last: Promise<unknown> = Promise.resolve();
+  private activeRunDir: string | null = null;
+
+  /** `runDir` is the project whose tests the task runs, or null when it runs none. */
+  enqueue<T>(runDir: string | null, task: () => Promise<T>): Promise<T> {
+    const result = this.last.then(async () => {
+      this.activeRunDir = runDir;
+      try {
+        return await task();
+      } finally {
+        this.activeRunDir = null;
+      }
+    });
+    this.last = result.catch(() => {});
+    return result;
+  }
+
+  isRunning(dir: string): boolean {
+    return this.activeRunDir === dir;
+  }
+}

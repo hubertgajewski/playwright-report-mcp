@@ -1,7 +1,7 @@
-import { spawn } from 'child_process';
 import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
 import { errorMessage } from './errors.js';
+import { spawnPlaywright, startTimeout, stopPlaywright } from './playwright-process.js';
 import {
   readLastReport,
   resultsFileStatus,
@@ -15,7 +15,6 @@ export type RunStatusDetail = (typeof RUN_STATUS_DETAIL_LEVELS)[number];
 
 const MAX_ACTIVE_RUNS = 4;
 const MAX_TRACKED_RUNS = 50;
-const KILL_ESCALATION_MS = 5_000;
 const PROGRESS_REPORTER = fileURLToPath(new URL('./progress-reporter.js', import.meta.url));
 const LINE_PROGRESS =
   /(?:^|\n|\x1b\[2K)\[(\d{1,10})\/(\d{1,10})\] (?=[^\r\n]{1,1024}:\d{1,10}:\d{1,10} ›)/g;
@@ -104,34 +103,26 @@ function statusForDetail<T extends FullRunStatus>(status: T, detail: RunStatusDe
   };
 }
 
-function signalProcessTree(child: ReturnType<typeof spawn>, signal: NodeJS.Signals) {
-  if (child.pid && process.platform !== 'win32') {
-    try {
-      process.kill(-child.pid, signal);
-      return;
-    } catch {
-      // Fall back to signaling the direct child when process-group signaling is unavailable.
-    }
-  }
-  child.kill(signal);
-}
-
 export class RunTracker {
   private readonly runs = new Map<string, TrackedRun>();
 
   constructor(private readonly config: ResultsPathConfig) {}
 
-  private startRunError(cwd: string): string | null {
-    const active = this.activeRuns();
-    const activeForDir = active.find((run) => run.cwd === cwd);
-    if (activeForDir) {
-      return (
-        `A Playwright run is already running for workingDirectory "${cwd}" ` +
-        `(runId: ${activeForDir.id}). Poll get_run_status before starting another run there.`
-      );
-    }
+  /** Two runs of one project would overwrite each other's results. */
+  activeRunError(cwd: string): string | null {
+    const active = this.activeRuns().find((run) => run.cwd === cwd);
+    if (!active) return null;
+    return (
+      `A Playwright run is already running for workingDirectory "${cwd}" ` +
+      `(runId: ${active.id}). Poll get_run_status before starting another run there.`
+    );
+  }
 
-    const activeCount = active.length;
+  private startRunError(cwd: string): string | null {
+    const activeForDir = this.activeRunError(cwd);
+    if (activeForDir) return activeForDir;
+
+    const activeCount = this.activeRuns().length;
     if (activeCount >= MAX_ACTIVE_RUNS) {
       return (
         `Too many active Playwright runs (${activeCount}). ` +
@@ -178,31 +169,24 @@ export class RunTracker {
 
     let settled = false;
     let timedOut = false;
-    let child: ReturnType<typeof spawn>;
+    let child: ReturnType<typeof spawnPlaywright>;
     let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
-    let killEscalationHandle: ReturnType<typeof setTimeout> | null = null;
 
     const complete = () => {
       if (settled) return;
       settled = true;
       if (timeoutHandle) clearTimeout(timeoutHandle);
-      if (killEscalationHandle && (!timedOut || process.platform === 'win32'))
-        clearTimeout(killEscalationHandle);
       run.completedAt = new Date().toISOString();
       this.evictOldTrackedRuns();
     };
 
     try {
-      child = spawn(cmd[0], cmd.slice(1), {
-        cwd,
-        // PW_TEST_REPORTER appends to the configured reporters. Never replace
-        // a reporter the project already supplies through the same hook.
-        env: env.PW_TEST_REPORTER
-          ? env
-          : { ...env, PW_TEST_REPORTER: PROGRESS_REPORTER, PW_MCP_RUN_ID: run.id },
-        detached: process.platform !== 'win32',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      // PW_TEST_REPORTER appends to the configured reporters. Never replace
+      // a reporter the project already supplies through the same hook.
+      const childEnv = env.PW_TEST_REPORTER
+        ? env
+        : { ...env, PW_TEST_REPORTER: PROGRESS_REPORTER, PW_MCP_RUN_ID: run.id };
+      child = spawnPlaywright(cmd, cwd, childEnv, process.platform !== 'win32');
     } catch (e) {
       run.state = 'failed';
       run.error = `Failed to spawn Playwright: ${errorMessage(e)}`;
@@ -258,18 +242,11 @@ export class RunTracker {
       complete();
     });
 
-    timeoutHandle = setTimeout(() => {
+    timeoutHandle = startTimeout(() => {
       if (settled) return;
       timedOut = true;
       run.error = `Playwright test run exceeded the ${timeoutMs}ms timeout and was killed.`;
-      signalProcessTree(child, 'SIGTERM');
-      if (settled) return;
-      killEscalationHandle = setTimeout(() => {
-        if (!timedOut) return;
-        if (!settled) run.signal = 'SIGKILL';
-        signalProcessTree(child, 'SIGKILL');
-      }, KILL_ESCALATION_MS);
-      killEscalationHandle.unref?.();
+      stopPlaywright(child);
     }, timeoutMs);
 
     return { run };
@@ -301,7 +278,8 @@ export class RunTracker {
       },
       ...(run.envKeys.length > 0 ? { envKeys: run.envKeys } : {}),
       progress:
-        run.completedAt === null
+        // The report of a stopped run counts the tests that did not run as skipped.
+        run.completedAt === null || run.state === 'timedOut'
           ? run.progress
           : (terminalProgressFromStats(stats) ?? run.progress),
       exitCode: run.exitCode,

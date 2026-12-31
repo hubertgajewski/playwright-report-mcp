@@ -42,6 +42,20 @@ vi.mock('../../src/playwright-cli.js', async (importOriginal) => ({
   findPlaywrightCli: vi.fn(() => '/fake/node_modules/@playwright/test/cli.js'),
 }));
 
+// Foreground commands go through `spawnSyncMock`, so that a test can set the result of a
+// call and inspect its arguments. test/playwright-process.test.ts covers the real function.
+vi.mock('../../src/playwright-process.js', async (importOriginal) => {
+  const { spawnSync } = await import('child_process');
+  return {
+    ...(await importOriginal<typeof import('../../src/playwright-process.js')>()),
+    runPlaywright: async (cmd: string[], cwd: string, timeout: number, env: NodeJS.ProcessEnv) => {
+      const result = spawnSync(cmd[0], cmd.slice(1), { cwd, env, timeout, encoding: 'utf8' });
+      const code = (result.error as NodeJS.ErrnoException | undefined)?.code;
+      return { ...result, timedOut: code === 'ETIMEDOUT' };
+    },
+  };
+});
+
 import { spawn, spawnSync } from 'child_process';
 import type { SpawnSyncReturns } from 'child_process';
 
@@ -62,7 +76,7 @@ suites[0].specs[1].tests[0].results[0].attachments = [
   { name: 'diagnosis', contentType: 'text/plain', path: attachmentPath },
 ];
 
-export const KILL_ESCALATION_MS_UNDER_TEST = 5_000;
+export const STOP_GRACE_MS_UNDER_TEST = 3_000;
 export const ACTIVE_RUN_LIMIT_UNDER_TEST = 4;
 export const TRACKED_RUN_LIMIT_UNDER_TEST = 50;
 export const TEST_CONFIG = loadConfig({ ...process.env, PW_RESULTS_FILE: resultsFile });
@@ -139,11 +153,6 @@ export function createSpawnControl(
     fail: (error: Error) => child.emit('error', error),
     finish,
   };
-}
-
-export function mockProcessGroupSignalSuccess() {
-  processKillSpy = vi.spyOn(process, 'kill').mockImplementation(() => true);
-  return processKillSpy;
 }
 
 export function mockProcessGroupSignalFailure() {

@@ -1,6 +1,6 @@
 import {
   ACTIVE_RUN_LIMIT_UNDER_TEST,
-  KILL_ESCALATION_MS_UNDER_TEST,
+  STOP_GRACE_MS_UNDER_TEST,
   PLAYWRIGHT_CLI,
   TRACKED_RUN_LIMIT_UNDER_TEST,
   cleanupSpawnState,
@@ -11,7 +11,6 @@ import {
   markReportUpdatedBefore,
   mockNextSpawn,
   mockProcessGroupSignalFailure,
-  mockProcessGroupSignalSuccess,
   parseProgressRunStatusResult,
   parseRunStatusResult,
   parseTrackedRunStatusResult,
@@ -40,6 +39,9 @@ async function poll(args: Record<string, unknown>) {
   expect(result.isError).toBeFalsy();
   return JSON.parse((result.content as TextContent[])[0].text) as Record<string, unknown>;
 }
+
+// Windows has no signal that lets Playwright shut down by itself.
+const STOP_SIGNAL = process.platform === 'win32' ? 'SIGKILL' : 'SIGINT';
 
 describe('run_tests — non-blocking status polling', () => {
   beforeEach(() => {
@@ -554,14 +556,17 @@ describe('run_tests — non-blocking status polling', () => {
       })
     );
     expect(status.state).toBe('timedOut');
-    expect(status.signal).toBe('SIGTERM');
+    expect(status.signal).toBe(STOP_SIGNAL);
     expect(status.error).toContain('exceeded the 1ms timeout');
-    expect(run.child.kill).toHaveBeenCalledWith('SIGTERM');
+    expect(run.child.kill).toHaveBeenCalledWith(STOP_SIGNAL);
+    expect(spawnMock.mock.calls[0][2]).toMatchObject({
+      detached: process.platform !== 'win32',
+    });
   });
 
-  it('escalates a timed-out run to SIGKILL when SIGTERM does not close the process', async () => {
+  it('escalates a timed-out run to SIGKILL when the process does not stop by itself', async () => {
     vi.useFakeTimers();
-    const killSpy = mockProcessGroupSignalFailure();
+    mockProcessGroupSignalFailure();
     const run = mockNextSpawn(createSpawnControl({ closeOnKill: false }));
     const started = parseTrackedRunStatusResult(
       await client.callTool({
@@ -571,9 +576,9 @@ describe('run_tests — non-blocking status polling', () => {
     );
 
     await vi.advanceTimersByTimeAsync(1);
-    expect(run.child.kill).toHaveBeenCalledWith('SIGTERM');
+    expect(run.child.kill).toHaveBeenCalledWith(STOP_SIGNAL);
 
-    await vi.advanceTimersByTimeAsync(KILL_ESCALATION_MS_UNDER_TEST);
+    await vi.advanceTimersByTimeAsync(STOP_GRACE_MS_UNDER_TEST);
 
     const status = parseTrackedRunStatusResult(
       await client.callTool({
@@ -582,12 +587,7 @@ describe('run_tests — non-blocking status polling', () => {
       })
     );
     expect(run.child.kill).toHaveBeenCalledWith('SIGKILL');
-    if (process.platform !== 'win32') {
-      expect(killSpy).toHaveBeenCalledWith(-4321, 'SIGTERM');
-      expect(killSpy).toHaveBeenCalledWith(-4321, 'SIGKILL');
-    }
     expect(status.state).toBe('running');
-    expect(status.signal).toBe('SIGKILL');
     expect(status.completedAt).toBeNull();
     expect(status.error).toContain('exceeded the 1ms timeout');
 
@@ -599,6 +599,7 @@ describe('run_tests — non-blocking status polling', () => {
       })
     );
     expect(closedStatus.state).toBe('timedOut');
+    expect(closedStatus.signal).toBe('SIGKILL');
     expect(closedStatus.completedAt).toEqual(expect.any(String));
   });
 
@@ -626,47 +627,6 @@ describe('run_tests — non-blocking status polling', () => {
     expect(status.error).toContain('exceeded the 1ms timeout');
     expect(status.error).not.toContain('post-timeout process error');
     expect(status.completedAt).toEqual(expect.any(String));
-  });
-
-  it('signals the process group instead of the direct child when the group signal succeeds', async () => {
-    vi.useFakeTimers();
-    const killSpy = mockProcessGroupSignalSuccess();
-    const run = mockNextSpawn(createSpawnControl({ closeOnKill: false }));
-    const started = parseTrackedRunStatusResult(
-      await client.callTool({
-        name: 'run_tests',
-        arguments: { wait: false, detail: 'full', timeout: 1, format: 'json' },
-      })
-    );
-    expect(spawnMock.mock.calls[0][2]).toMatchObject({
-      detached: process.platform !== 'win32',
-    });
-
-    await vi.advanceTimersByTimeAsync(1);
-
-    if (process.platform === 'win32') {
-      expect(run.child.kill).toHaveBeenCalledWith('SIGTERM');
-    } else {
-      expect(killSpy).toHaveBeenCalledWith(-4321, 'SIGTERM');
-      expect(run.child.kill).not.toHaveBeenCalled();
-    }
-
-    run.finish({ code: null, signal: 'SIGTERM' });
-    const status = parseProgressRunStatusResult(
-      await client.callTool({
-        name: 'get_run_status',
-        arguments: { runId: started.runId, format: 'json' },
-      })
-    );
-    expect(status.state).toBe('timedOut');
-    expect(status.signal).toBe('SIGTERM');
-
-    await vi.advanceTimersByTimeAsync(KILL_ESCALATION_MS_UNDER_TEST);
-    if (process.platform === 'win32') {
-      expect(run.child.kill).not.toHaveBeenCalledWith('SIGKILL');
-    } else {
-      expect(killSpy).toHaveBeenCalledWith(-4321, 'SIGKILL');
-    }
   });
 
   it('reports spawn failure status', async () => {
@@ -988,7 +948,7 @@ describe('get_run_status — response detail', () => {
     expect(status).toMatchObject({
       runId: started.runId,
       state: 'timedOut',
-      signal: 'SIGTERM',
+      signal: STOP_SIGNAL,
       error: expect.stringContaining('exceeded the 1ms timeout'),
     });
   });
