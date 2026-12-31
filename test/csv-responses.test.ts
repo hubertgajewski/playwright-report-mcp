@@ -31,7 +31,9 @@ const TRICKY =
 const TRICKY_ERROR =
   '  Expected: "a, b"\r\nReceived:\t\'C:\\new\' \\n \\e \\u001b\u2028zażółć 🎭\n';
 
-const attachmentPath = join(resultsDir, 'tricky, "notes".txt');
+// Windows does not allow quotes in file names.
+const attachmentName = process.platform === 'win32' ? 'tricky, notes.txt' : 'tricky, "notes".txt';
+const attachmentPath = join(resultsDir, attachmentName);
 writeFileSync(attachmentPath, TRICKY);
 
 function attempt(status: string, errors: string[] = [], attachments: unknown[] = []) {
@@ -720,7 +722,7 @@ describe('CSV run status carries the same data as JSON', () => {
       expect(readRunStatus(finished.rows, detail)).toEqual(finished.json);
       expect(finished.json).toMatchObject({ state: 'failed', exitCode: 1, stats });
       if (detail === 'full') {
-        expect(finished.rows[0]).toMatchObject({ executable: 'npx', arg4: '@a, "b"' });
+        expect(finished.rows[0]).toMatchObject({ executable: process.execPath, arg4: '@a, "b"' });
       }
     }
   );

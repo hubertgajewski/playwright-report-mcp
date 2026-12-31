@@ -17,8 +17,8 @@ const DENY_EXACT = new Set([
   'FTP_PROXY',
 ]);
 
-// npm reads npm_config_* case-insensitively, and the child is `npx`, so these keys can swap the
-// registry or the script shell that launches Playwright.
+// npm reads npm_config_* case-insensitively, so these keys can swap the registry or the script
+// shell of any npm or npx command that Playwright starts, such as a webServer.
 const DENY_PREFIXES = ['NODE_', 'LD_', 'DYLD_', 'NPM_CONFIG_'] as const;
 
 export function parseAllowedEnv(raw: string | undefined): string[] {

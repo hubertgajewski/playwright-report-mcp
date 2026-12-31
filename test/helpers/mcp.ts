@@ -35,6 +35,13 @@ vi.mock('child_process', async (importOriginal) => {
   };
 });
 
+// The unit tests need no Playwright installation.
+export const PLAYWRIGHT_CLI = '/fake/node_modules/@playwright/test/cli.js';
+vi.mock('../../src/playwright-cli.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/playwright-cli.js')>()),
+  findPlaywrightCli: vi.fn(() => '/fake/node_modules/@playwright/test/cli.js'),
+}));
+
 import { spawn, spawnSync } from 'child_process';
 import type { SpawnSyncReturns } from 'child_process';
 

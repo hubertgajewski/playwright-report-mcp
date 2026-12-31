@@ -398,16 +398,21 @@ export interface ListTestsFilters {
 }
 
 /** Playwright applies every filter itself, so results match its CLI. */
-export function buildListTestsCmd(filters: ListTestsFilters = {}): string[] {
+export function listTestsArgs(filters: ListTestsFilters = {}): string[] {
   const { tag, project = [], spec, grep, grepInvert } = filters;
-  const cmd = ['npx', 'playwright', 'test', '--list', '--reporter=json'];
-  for (const name of [project].flat()) cmd.push('--project', name);
+  const args = ['test', '--list', '--reporter=json'];
+  for (const name of [project].flat()) args.push('--project', name);
   const pattern = grep ?? tag;
-  if (pattern) cmd.push('--grep', pattern);
-  if (grepInvert) cmd.push('--grep-invert', grepInvert);
+  if (pattern) args.push('--grep', pattern);
+  if (grepInvert) args.push('--grep-invert', grepInvert);
   // `--` keeps a pattern that starts with a dash from being parsed as an option.
-  if (spec) cmd.push('--', spec);
-  return cmd;
+  if (spec) args.push('--', spec);
+  return args;
+}
+
+/** The equivalent command line. The server itself starts the CLI without `npx`. */
+export function buildListTestsCmd(filters: ListTestsFilters = {}): string[] {
+  return ['npx', 'playwright', ...listTestsArgs(filters)];
 }
 
 /**

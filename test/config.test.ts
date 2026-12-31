@@ -1,34 +1,37 @@
 import { formatStartupBanner, loadConfig, parseAllowedDirs } from '../src/config.js';
+import { resolve } from 'path';
 import { describe, expect, it } from 'vitest';
 
 describe('parseAllowedDirs — startup resolution', () => {
   it('defaults to a single "." entry when env is unset', () => {
-    expect(parseAllowedDirs(undefined, '/home/alice/proj')).toEqual(['/home/alice/proj']);
+    expect(parseAllowedDirs(undefined, '/home/alice/proj')).toEqual([resolve('/home/alice/proj')]);
   });
 
   it('defaults to a single "." entry when env is the empty string', () => {
-    expect(parseAllowedDirs('', '/home/alice/proj')).toEqual(['/home/alice/proj']);
+    expect(parseAllowedDirs('', '/home/alice/proj')).toEqual([resolve('/home/alice/proj')]);
   });
 
   // Acceptance criterion: relative entries resolve against launchCwd so a
   // committed .mcp.json works across contributors without baking absolute paths.
   it('resolves relative entries against launchCwd — contributor A', () => {
-    expect(parseAllowedDirs('..', '/Users/alice/code/my-app')).toEqual(['/Users/alice/code']);
+    expect(parseAllowedDirs('..', '/Users/alice/code/my-app')).toEqual([
+      resolve('/Users/alice/code'),
+    ]);
   });
 
   it('resolves relative entries against launchCwd — contributor B', () => {
-    expect(parseAllowedDirs('..', '/home/bob/src/my-app')).toEqual(['/home/bob/src']);
+    expect(parseAllowedDirs('..', '/home/bob/src/my-app')).toEqual([resolve('/home/bob/src')]);
   });
 
-  it('preserves absolute entries verbatim', () => {
-    expect(parseAllowedDirs('/etc', '/home/alice/proj')).toEqual(['/etc']);
+  it('keeps absolute entries independent of launchCwd', () => {
+    expect(parseAllowedDirs('/etc', '/home/alice/proj')).toEqual([resolve('/etc')]);
   });
 
   it('splits multiple entries on path.delimiter', () => {
     const sep = process.platform === 'win32' ? ';' : ':';
     expect(parseAllowedDirs(`.${sep}..`, '/home/alice/proj')).toEqual([
-      '/home/alice/proj',
-      '/home/alice',
+      resolve('/home/alice/proj'),
+      resolve('/home/alice'),
     ]);
   });
 });

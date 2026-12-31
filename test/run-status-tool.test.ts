@@ -1,6 +1,7 @@
 import {
   ACTIVE_RUN_LIMIT_UNDER_TEST,
   KILL_ESCALATION_MS_UNDER_TEST,
+  PLAYWRIGHT_CLI,
   TRACKED_RUN_LIMIT_UNDER_TEST,
   cleanupSpawnState,
   client,
@@ -1133,7 +1134,7 @@ describe('run_tests — background launch detail', () => {
       const data = parseProgressRunStatusResult(await launch({ detail }));
 
       expect(Object.keys(data)).toEqual(PROGRESS_FIELDS);
-      expect(spawnMock.mock.calls[0][1]).toEqual(['playwright', 'test']);
+      expect(spawnMock.mock.calls[0][1]).toEqual([PLAYWRIGHT_CLI, 'test']);
     }
   );
 
@@ -1151,7 +1152,7 @@ describe('run_tests — background launch detail', () => {
       timeoutMs: 300_000,
       signal: null,
     });
-    expect(started.command.args).toEqual(['playwright', 'test', '--grep', '@smoke']);
+    expect(started.command.args).toEqual([PLAYWRIGHT_CLI, 'test', '--grep', '@smoke']);
     expect(started.resultsFile.exists).toBe(false);
   });
 

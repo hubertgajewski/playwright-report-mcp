@@ -132,7 +132,7 @@ describe('workingDirectory — allowlist gate', () => {
     });
     expect(spawnSyncMock).toHaveBeenCalledTimes(1);
     const options = spawnSyncMock.mock.calls[0][2] as { cwd: string };
-    expect(options.cwd.endsWith('test/fixtures')).toBe(true);
+    expect(options.cwd.endsWith(join('test', 'fixtures'))).toBe(true);
   });
 
   it('omitting workingDirectory defaults to launchCwd — spawn cwd matches ALLOWED_DIRS[0]', async () => {
@@ -229,7 +229,7 @@ describe('workingDirectory — positive acceptance on the other three tools (AC5
     );
     expect(data).toEqual({ count: 0, tests: [] });
     const options = spawnSyncMock.mock.calls[0][2] as { cwd: string };
-    expect(options.cwd.endsWith('test/fixtures')).toBe(true);
+    expect(options.cwd.endsWith(join('test', 'fixtures'))).toBe(true);
   });
 
   it('get_failed_tests accepts a workingDirectory under the allowlist and returns the report', async () => {

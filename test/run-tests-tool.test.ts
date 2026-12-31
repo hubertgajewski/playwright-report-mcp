@@ -12,8 +12,10 @@ import {
   parseRunTestsFailuresResult,
   parseRunTestsResult,
   parseRunTestsSummaryResult,
+  PLAYWRIGHT_CLI,
   resultsDir,
   setupMcpClient,
+  spawnMock,
   spawnSyncMock,
   spawnSyncResult,
   stats,
@@ -28,9 +30,42 @@ import {
 } from './helpers/mcp.js';
 import { readCsv } from './helpers/csv.js';
 import type { TextContent } from './helpers/mcp.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { exactFileFilter, findPlaywrightCli } from '../src/playwright-cli.js';
 
 setupMcpClient();
+
+const homepageFilter = exactFileFilter(
+  join(ALLOWED_DIRS[0], 'test/fixtures/pw-project/tests/homepage.spec.ts')
+);
+
+describe('Playwright launch', () => {
+  beforeEach(() => {
+    spawnSyncMock.mockClear();
+    spawnMock.mockClear();
+  });
+
+  it.each(['run_tests', 'list_tests'])('starts the CLI with Node.js for %s', async (name) => {
+    await client.callTool({ name, arguments: {} });
+    const [executable, args] = spawnSyncMock.mock.calls[0];
+    expect(executable).toBe(process.execPath);
+    expect((args as string[]).slice(0, 2)).toEqual([PLAYWRIGHT_CLI, 'test']);
+    expect(spawnSyncMock.mock.calls[0][2]).not.toHaveProperty('shell');
+  });
+
+  it.each([
+    ['run_tests', {}],
+    ['run_tests', { wait: false }],
+    ['list_tests', {}],
+  ])('reports a missing Playwright installation for %s %j', async (name, args) => {
+    vi.mocked(findPlaywrightCli).mockReturnValueOnce(null);
+    const result = await client.callTool({ name, arguments: args });
+    expect(result.isError).toBe(true);
+    expect((result.content as TextContent[])[0].text).toContain('Playwright was not found');
+    expect(spawnSyncMock).not.toHaveBeenCalled();
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+});
 
 describe('run_tests — spec path validation', () => {
   beforeEach(() => spawnSyncMock.mockClear());
@@ -99,7 +134,7 @@ describe('run_tests — spec path validation', () => {
     });
     expect(result.isError).toBeFalsy();
     const args = spawnSyncMock.mock.calls[0][1] as string[];
-    expect(args).toContain(absInside);
+    expect(args).toContain(exactFileFilter(absInside));
   });
 
   it('accepts Playwright line and column filters on a validated spec file', async () => {
@@ -110,9 +145,7 @@ describe('run_tests — spec path validation', () => {
 
     expect(result.isError).toBeFalsy();
     const args = spawnSyncMock.mock.calls[0][1] as string[];
-    expect(
-      args.some((a) => a.endsWith('test/fixtures/pw-project/tests/homepage.spec.ts:3:1'))
-    ).toBe(true);
+    expect(args).toContain(`${homepageFilter}:3:1`);
   });
 
   it('rejects a missing in-project spec path with a line filter without spawning Playwright', async () => {
@@ -311,9 +344,7 @@ describe('run_tests — command construction', () => {
     expect(args).toContain('Chromium');
     expect(args).toContain('--grep');
     expect(args).toContain('@smoke');
-    expect(args.some((a) => a.endsWith('test/fixtures/pw-project/tests/homepage.spec.ts'))).toBe(
-      true
-    );
+    expect(args).toContain(homepageFilter);
   });
 
   it('passes --update-snapshots with the requested mode', async () => {
