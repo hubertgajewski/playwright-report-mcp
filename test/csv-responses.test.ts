@@ -31,7 +31,9 @@ const TRICKY =
 const TRICKY_ERROR =
   '  Expected: "a, b"\r\nReceived:\t\'C:\\new\' \\n \\e \\u001b\u2028zażółć 🎭\n';
 
-const attachmentPath = join(resultsDir, 'tricky, "notes".txt');
+// Windows does not allow quotes in file names.
+const attachmentName = process.platform === 'win32' ? 'tricky, notes.txt' : 'tricky, "notes".txt';
+const attachmentPath = join(resultsDir, attachmentName);
 writeFileSync(attachmentPath, TRICKY);
 
 function attempt(status: string, errors: string[] = [], attachments: unknown[] = []) {

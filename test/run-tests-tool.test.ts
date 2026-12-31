@@ -1,6 +1,6 @@
 import { accessSync, chmodSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { join, normalize } from 'path';
 import {
   ALLOWED_DIRS,
   client,
@@ -111,7 +111,7 @@ describe('run_tests — spec path validation', () => {
     expect(result.isError).toBeFalsy();
     const args = spawnSyncMock.mock.calls[0][1] as string[];
     expect(
-      args.some((a) => a.endsWith('test/fixtures/pw-project/tests/homepage.spec.ts:3:1'))
+      args.some((a) => a.endsWith(normalize('test/fixtures/pw-project/tests/homepage.spec.ts:3:1')))
     ).toBe(true);
   });
 
@@ -311,9 +311,9 @@ describe('run_tests — command construction', () => {
     expect(args).toContain('Chromium');
     expect(args).toContain('--grep');
     expect(args).toContain('@smoke');
-    expect(args.some((a) => a.endsWith('test/fixtures/pw-project/tests/homepage.spec.ts'))).toBe(
-      true
-    );
+    expect(
+      args.some((a) => a.endsWith(normalize('test/fixtures/pw-project/tests/homepage.spec.ts')))
+    ).toBe(true);
   });
 
   it('passes --update-snapshots with the requested mode', async () => {
