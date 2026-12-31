@@ -25,6 +25,7 @@ import {
   writeFileSync,
 } from 'fs';
 import { createServer, type AddressInfo } from 'net';
+import { rm } from 'fs/promises';
 import { setTimeout as delay } from 'timers/promises';
 import { homedir, tmpdir } from 'os';
 import { dirname, isAbsolute, join, normalize, resolve } from 'path';
@@ -696,6 +697,14 @@ describe.skipIf(!existsSync(DIST_INDEX))('project without Playwright', () => {
   });
 });
 
+/**
+ * Windows cannot remove the working directory of a running process. Stopped processes
+ * need a moment to disappear, but one that keeps running fails the test after 11 seconds.
+ */
+function removeUnusedDir(dir: string) {
+  return rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}
+
 describe.skipIf(SKIP)('timed-out run', () => {
   const isAlive = (pid: number) => {
     try {
@@ -774,7 +783,7 @@ test('hangs', async () => {
       } finally {
         for (const pid of readPids().filter(isAlive)) process.kill(pid, 'SIGKILL');
         await hanging.close();
-        rmSync(cwd, { recursive: true, force: true, maxRetries: 5 });
+        await removeUnusedDir(cwd);
       }
     },
     90_000
@@ -817,7 +826,7 @@ describe.skipIf(SKIP)('concurrent runs', () => {
       await test(server, root);
     } finally {
       await server.close();
-      rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+      await removeUnusedDir(root);
     }
   }
 
