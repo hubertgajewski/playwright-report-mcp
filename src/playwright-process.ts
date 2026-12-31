@@ -1,4 +1,4 @@
-import { spawn, spawnSync, type ChildProcess } from 'child_process';
+import { execFile, spawn, spawnSync, type ChildProcess } from 'child_process';
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 
@@ -75,10 +75,6 @@ export function runPlaywright(
       finish(null, null);
     });
     child.once('close', finish);
-    // A stopped run is over when Playwright exits, even if its output stays open.
-    child.once('exit', (status, signal) => {
-      if (timedOut || error) finish(status, signal);
-    });
     timeout = startTimeout(() => {
       timedOut = true;
       stopPlaywright(child);
@@ -91,14 +87,24 @@ export function runPlaywright(
  * `webServer` of the project.
  */
 export function stopPlaywright(child: ChildProcess) {
+  const hasExited = () => child.exitCode !== null || child.signalCode !== null;
+  // A process that outlives Playwright can keep the inherited output open, which would
+  // delay the `close` event of the child.
+  const closeOutput = () => {
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+  };
+  if (hasExited()) closeOutput();
+  else child.once('exit', closeOutput);
+
   if (process.platform === 'win32') {
     // Windows has no signal that lets Playwright shut down by itself. The process
     // tree can be found only while Playwright is running.
     const taskkill = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
-    if (child.pid) {
-      spawnSync(taskkill, ['/pid', String(child.pid), '/T', '/F'], { timeout: STOP_GRACE_MS });
+    const args = ['/pid', String(child.pid), '/T', '/F'];
+    if (!hasExited()) {
+      execFile(taskkill, args, { timeout: STOP_GRACE_MS }, () => child.kill('SIGKILL'));
     }
-    child.kill('SIGKILL');
     return;
   }
 
@@ -107,8 +113,7 @@ export function stopPlaywright(child: ChildProcess) {
   const killRemaining = () => {
     clearTimeout(grace);
     const current = listProcesses();
-    const running = child.exitCode === null && child.signalCode === null;
-    const tree = running ? processTree(current, child.pid) : [];
+    const tree = hasExited() ? [] : processTree(current, child.pid);
     for (const [pid, group] of new Map([...known, ...tree])) {
       if (pid === group) {
         // Browsers and the `webServer` lead process groups of their own.
@@ -117,11 +122,18 @@ export function stopPlaywright(child: ChildProcess) {
         forceKill(pid);
       }
     }
+    // The group of a background run can outlive Playwright, which led it. A process that
+    // has the ID of Playwright now is unrelated.
+    if (child.pid && hasExited() && !current.has(child.pid)) forceKill(-child.pid);
     child.kill('SIGKILL');
   };
   // As with Ctrl+C, Playwright closes browsers, stops the `webServer`, and writes its
   // reports. It cannot do so while a test blocks its worker.
   const grace = setTimeout(killRemaining, STOP_GRACE_MS);
+  if (hasExited()) {
+    killRemaining();
+    return;
+  }
   child.once('exit', killRemaining);
   child.kill('SIGINT');
 }

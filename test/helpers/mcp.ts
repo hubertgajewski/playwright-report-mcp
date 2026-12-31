@@ -24,6 +24,8 @@ vi.mock('child_process', async (importOriginal) => {
   return {
     ...actual,
     spawn: vi.fn(),
+    // Runs `taskkill` on Windows, which must not get the made-up process IDs of the tests.
+    execFile: vi.fn((_file: string, _args: string[], _options: object, done: () => void) => done()),
     spawnSync: vi.fn(() => ({
       pid: 1234,
       output: [null, '', ''],
@@ -129,6 +131,7 @@ export function createSpawnControl(
   const closeOnKill = typeof options === 'number' ? true : (options.closeOnKill ?? true);
   const child = new EventEmitter() as SpawnChildMock;
   Object.defineProperty(child, 'pid', { value: pid, configurable: true });
+  Object.assign(child, { exitCode: null, signalCode: null });
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
 

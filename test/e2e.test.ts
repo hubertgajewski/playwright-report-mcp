@@ -763,6 +763,7 @@ test('hangs', async () => {
 });`
         );
         await hanging.connect(serverTransport(cwd));
+        const deadline = Date.now() + 15_000 + 10_000;
         const result = await hanging.callTool({
           name: 'run_tests',
           arguments: { wait, timeout: 15_000, format: 'json' },
@@ -777,9 +778,9 @@ test('hangs', async () => {
         // Written only after the browser started, so the run did hang where intended.
         const pids = readPids();
         expect(pids).toHaveLength(4);
-        const deadline = Date.now() + 10_000;
         while (pids.some(isAlive) && Date.now() < deadline) await delay(200);
         expect(pids.map(isAlive)).toEqual([false, false, false, false]);
+        expect(Date.now()).toBeLessThan(deadline);
       } finally {
         for (const pid of readPids().filter(isAlive)) process.kill(pid, 'SIGKILL');
         await hanging.close();

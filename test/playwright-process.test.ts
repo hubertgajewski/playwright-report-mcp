@@ -3,7 +3,13 @@ import { setTimeout as delay } from 'timers/promises';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { ForegroundQueue, runPlaywright, startTimeout } from '../src/playwright-process.js';
+import {
+  ForegroundQueue,
+  runPlaywright,
+  spawnPlaywright,
+  startTimeout,
+  stopPlaywright,
+} from '../src/playwright-process.js';
 
 const isAlive = (pid: number) => {
   try {
@@ -100,6 +106,43 @@ describe('runPlaywright', () => {
       expect(alive).toEqual([]);
     },
     30_000
+  );
+
+  // The command exits at once, but its child keeps the inherited output open.
+  const leaveChild = (detached: boolean) => `
+    const { spawn } = require('child_process');
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 12_000)'], {
+      detached: ${detached},
+      stdio: 'inherit',
+    });
+    child.unref();
+    require('fs').writeFileSync('child', String(child.pid));`;
+
+  it('times out when the command has exited but its output stays open', async () => {
+    const startedAt = Date.now();
+    const { result } = run(leaveChild(true), 2_000);
+    expect((await result).timedOut).toBe(true);
+    expect(Date.now() - startedAt).toBeLessThan(8_000);
+  }, 20_000);
+
+  it.skipIf(process.platform === 'win32')(
+    'stops the process group of a background command that has exited',
+    async () => {
+      const cwd = mkdtempSync(join(tmpdir(), 'playwright-process-'));
+      directories.push(cwd);
+      const cmd = [process.execPath, '-e', leaveChild(false)];
+      const child = spawnPlaywright(cmd, cwd, process.env, true);
+      const closed = new Promise((done) => child.once('close', done));
+      await new Promise((done) => child.once('exit', done));
+      const pid = Number(readFileSync(join(cwd, 'child'), 'utf8'));
+      expect(isAlive(pid)).toBe(true);
+
+      stopPlaywright(child);
+      expect(await Promise.race([closed.then(() => 'closed'), delay(5_000)])).toBe('closed');
+      await delay(200);
+      expect(isAlive(pid)).toBe(false);
+    },
+    20_000
   );
 
   it.skipIf(process.platform === 'win32')('lets the command shut down by itself', async () => {
