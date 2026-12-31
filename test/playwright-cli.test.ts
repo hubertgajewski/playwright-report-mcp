@@ -119,6 +119,12 @@ describe('windowsFileFilter', () => {
     expect(new RegExp(`^${windowsFileFilter(filter)}$`).test(text)).toBe(matches);
   });
 
+  it.each(['', '\\', '/a'])('handles many unclosed classes followed by "%s" quickly', (end) => {
+    // Quadratic scanning would take far longer than the test timeout.
+    const filter = '['.repeat(300_000) + end;
+    expect(windowsFileFilter(filter)).toBe(filter);
+  });
+
   it.each([
     ['[z-a]/', '[z-a][\\\\/]'],
     ['/users/cart/i', '/users[\\\\/]cart/i'],

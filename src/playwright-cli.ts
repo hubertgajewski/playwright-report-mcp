@@ -55,8 +55,9 @@ export function windowsFileFilter(filter: string): string {
 }
 
 function matchBothSeparators(pattern: string): string {
-  // Tokens: an escaped character, a character class, or a plain slash.
-  return pattern.replace(/\\.|\[(?:\\.|[^\]\\])*\]|\//g, (token) => {
+  // Tokens: an escaped character, a character class, or a plain slash. An unclosed
+  // class extends to the end, so that the rest is not scanned again at every "[".
+  return pattern.replace(/\\.|\[(?:\\[^]?|[^\]\\])*(?:\]|$)|\//g, (token) => {
     if (token === '/' || token === '\\/') return '[\\\\/]';
     return token.startsWith('[') ? classWithBothSeparators(token) : token;
   });
