@@ -577,6 +577,7 @@ describe.skipIf(!existsSync(DIST_INDEX) || !fixtureInstalled())(
 
     async function runInBackground(args: Record<string, unknown>) {
       let status = await call('run_tests', { ...args, wait: false });
+      expect(status.state).toBe('running');
       const { runId } = status;
       while (status.state === 'running') {
         await delay(100);
@@ -655,7 +656,13 @@ describe.skipIf(!existsSync(DIST_INDEX) || !fixtureInstalled())(
       expect(listed.tests).toMatchObject([{ title: text }]);
       const run = await call('run_tests', { tag: grep, detail: 'full' });
       expect(run.tests).toMatchObject([{ title: text }]);
-      expect(await runInBackground({ tag: grep })).toMatchObject({ stats: { expected: 1 } });
+
+      const reportFile = join(cwd, 'test-results/results.json');
+      rmSync(reportFile);
+      expect((await runInBackground({ tag: grep })).state).toBe('completed');
+      const report = JSON.parse(readFileSync(reportFile, 'utf8'));
+      const specs = report.suites.flatMap((suite: { specs: { title: string }[] }) => suite.specs);
+      expect(specs.map((spec: { title: string }) => spec.title)).toEqual([text]);
 
       const unknown = await spaced.callTool({ name: 'list_tests', arguments: { project: text } });
       expect((unknown.content as TextContent[])[0].text).toContain(`"${text}" not found`);
@@ -693,8 +700,8 @@ describe.skipIf(SKIP)('timed-out run', () => {
     try {
       process.kill(pid, 0);
       return true;
-    } catch {
-      return false;
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code !== 'ESRCH';
     }
   };
 
@@ -703,7 +710,8 @@ describe.skipIf(SKIP)('timed-out run', () => {
     async (wait) => {
       const cwd = mkdtempSync(join(PW_PROJECT, 'summary-timeout-'));
       const hanging = new Client({ name: 'timeout-client', version: '1.0.0' });
-      let pids: number[] = [];
+      const pidFile = join(cwd, 'pids.json');
+      const readPids = (): number[] => JSON.parse(readFileSync(pidFile, 'utf8'));
       try {
         writeFileSync(join(cwd, 'playwright.config.ts'), 'export default { timeout: 0 };');
         // A busy worker cannot shut itself down, so on Windows the server must stop
@@ -743,13 +751,14 @@ test('hangs', async () => {
         }
 
         // Written only after the browser started, so the run did hang where intended.
-        pids = JSON.parse(readFileSync(join(cwd, 'pids.json'), 'utf8'));
+        const pids = readPids();
         expect(pids).toHaveLength(3);
         const deadline = Date.now() + 15_000;
         while (pids.some(isAlive) && Date.now() < deadline) await delay(200);
         expect(pids.map(isAlive)).toEqual([false, false, false]);
       } finally {
-        for (const pid of pids.filter(isAlive)) process.kill(pid, 'SIGKILL');
+        const leftover = existsSync(pidFile) ? readPids().filter(isAlive) : [];
+        for (const pid of leftover) process.kill(pid, 'SIGKILL');
         await hanging.close();
         rmSync(cwd, { recursive: true, force: true, maxRetries: 5 });
       }

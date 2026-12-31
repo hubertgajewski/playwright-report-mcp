@@ -6,7 +6,7 @@ import {
   exactFileFilter,
   findPlaywrightCli,
   windowsFileFilter,
-  withLocalBins,
+  playwrightEnv,
 } from '../src/playwright-cli.js';
 
 describe('findPlaywrightCli', () => {
@@ -48,21 +48,25 @@ describe('findPlaywrightCli', () => {
   });
 });
 
-describe('withLocalBins', () => {
+describe('playwrightEnv', () => {
   const dir = join(tmpdir(), 'mono', 'a');
   const bins = [join(dir, 'node_modules', '.bin'), join(dirname(dir), 'node_modules', '.bin')];
 
   it.each(['PATH', 'Path'])('puts package executables first on %s', (key) => {
-    const env = withLocalBins({ [key]: 'original', OTHER: 'kept' }, dir);
+    const env = playwrightEnv({ [key]: 'original', OTHER: 'kept' }, dir);
 
-    expect(Object.keys(env).sort()).toEqual(['OTHER', key].sort());
+    expect(Object.keys(env).sort()).toEqual(['INIT_CWD', 'OTHER', key].sort());
     const entries = env[key]!.split(delimiter);
     expect(entries.slice(0, 2)).toEqual(bins);
     expect(entries.at(-1)).toBe('original');
   });
 
+  it('replaces an inherited INIT_CWD with the project folder', () => {
+    expect(playwrightEnv({ INIT_CWD: '/launch/folder' }, dir).INIT_CWD).toBe(dir);
+  });
+
   it('adds PATH when the environment has none', () => {
-    expect(withLocalBins({}, dir).PATH!.split(delimiter).slice(0, 2)).toEqual(bins);
+    expect(playwrightEnv({}, dir).PATH!.split(delimiter).slice(0, 2)).toEqual(bins);
   });
 });
 
@@ -73,6 +77,7 @@ describe('exactFileFilter', () => {
       const filter = new RegExp(exactFileFilter(path), 'i');
       expect(filter.test(path)).toBe(true);
       expect(filter.test(`${path}x`)).toBe(false);
+      expect(filter.test(`/prefix${path}`)).toBe(false);
       expect(filter.test(path.replace('.spec', '-spec'))).toBe(false);
     }
   );
@@ -101,6 +106,21 @@ describe('windowsFileFilter', () => {
   });
 
   it.each([
+    ['[.-/]cart', '\\cart', true],
+    ['[.-/]cart', 'Acart', false],
+    ['[/-]cart', '\\cart', true],
+    ['[-/]cart', '0cart', false],
+    ['x[^.-9]cart', 'x\\cart', false],
+    ['x[^.-9]cart', 'xAcart', true],
+    ['x[^/]{2}cart', 'xabcart', true],
+    ['[\\\\]cart', '\\cart', true],
+    ['[abc]cart', '\\cart', false],
+  ])('keeps the ranges of %s when matching %s', (filter, text, matches) => {
+    expect(new RegExp(`^${windowsFileFilter(filter)}$`).test(text)).toBe(matches);
+  });
+
+  it.each([
+    ['[z-a]/', '[z-a][\\\\/]'],
     ['/users/cart/i', '/users[\\\\/]cart/i'],
     ['/users/cart/:12', '/users[\\\\/]cart/:12'],
     ['users/cart.spec.ts:12:3', 'users[\\\\/]cart.spec.ts:12:3'],

@@ -24,7 +24,7 @@ import {
   exactFileFilter,
   findPlaywrightCli,
   windowsFileFilter,
-  withLocalBins,
+  playwrightEnv,
 } from './playwright-cli.js';
 import {
   collectFailedSpecs,
@@ -70,7 +70,7 @@ function preparePlaywright(
   }
   return {
     cmd: [process.execPath, cli],
-    env: withLocalBins(childEnv.env, dir),
+    env: playwrightEnv(childEnv.env, dir),
     envKeys: childEnv.keys,
   };
 }

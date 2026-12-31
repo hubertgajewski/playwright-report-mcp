@@ -22,19 +22,24 @@ export function findPlaywrightCli(dir: string): string | null {
 }
 
 /**
- * Put the project's package executables on the PATH, as `npx` does, so that a
- * Playwright `webServer` command such as `vite preview` can be found.
+ * Set up the environment that `npx` gives Playwright and its configuration: the
+ * project's package executables on the PATH, so that a `webServer` command such
+ * as `vite preview` can be found, and the folder the command was started in.
  */
-export function withLocalBins(env: NodeJS.ProcessEnv, dir: string): NodeJS.ProcessEnv {
+export function playwrightEnv(env: NodeJS.ProcessEnv, dir: string): NodeJS.ProcessEnv {
   // Windows usually names the variable "Path", and a copy of process.env is case-sensitive.
   const key = 'PATH' in env ? 'PATH' : (Object.keys(env).find((k) => /^path$/i.test(k)) ?? 'PATH');
   const bins = nodeModulesDirs(dir).map((modules) => join(modules, '.bin'));
-  return { ...env, [key]: [...bins, ...(env[key] ? [env[key]] : [])].join(delimiter) };
+  return {
+    ...env,
+    [key]: [...bins, ...(env[key] ? [env[key]] : [])].join(delimiter),
+    INIT_CWD: dir,
+  };
 }
 
 /** A file argument that selects only `path`: Playwright reads it as a regular expression. */
 export function exactFileFilter(path: string): string {
-  return `${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
+  return `^${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
 }
 
 /**
@@ -53,7 +58,22 @@ function matchBothSeparators(pattern: string): string {
   // Tokens: an escaped character, a character class, or a plain slash.
   return pattern.replace(/\\.|\[(?:\\.|[^\]\\])*\]|\//g, (token) => {
     if (token === '/' || token === '\\/') return '[\\\\/]';
-    if (!token.startsWith('[')) return token;
-    return token.replace(/\\.|\//g, (t) => (t === '/' || t === '\\/' ? '\\\\/' : t));
+    return token.startsWith('[') ? classWithBothSeparators(token) : token;
   });
+}
+
+/** Extend a class from the outside, because adding to it could change a range such as `.-/`. */
+function classWithBothSeparators(charClass: string): string {
+  let matches: RegExp;
+  try {
+    matches = new RegExp(charClass);
+  } catch {
+    // Playwright reports the invalid expression.
+    return charClass;
+  }
+  const slash = matches.test('/');
+  const backslash = matches.test('\\');
+  if (slash && !backslash) return `(?:${charClass}|\\\\)`;
+  if (!slash && backslash && charClass.startsWith('[^')) return `(?:(?!\\\\)${charClass})`;
+  return charClass;
 }

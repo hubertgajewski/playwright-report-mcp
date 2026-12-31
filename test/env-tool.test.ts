@@ -1,7 +1,7 @@
 import { Client } from '@modelcontextprotocol/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.js';
-import { withLocalBins } from '../src/playwright-cli.js';
+import { playwrightEnv } from '../src/playwright-cli.js';
 import {
   cleanupSpawnState,
   client,
@@ -78,7 +78,7 @@ describe('run_tests / list_tests — operator-allowlisted env', () => {
     expect(env?.ENV).toBe('staging');
     // Windows may name the variable "Path".
     const path = Object.entries(env ?? {}).find(([key]) => /^path$/i.test(key))?.[1];
-    expect(path).toBe(withLocalBins({ PATH: process.env.PATH }, process.cwd()).PATH);
+    expect(path).toBe(playwrightEnv({ PATH: process.env.PATH }, process.cwd()).PATH);
   });
 
   it('merges the same overrides into list_tests spawnSync', async () => {
