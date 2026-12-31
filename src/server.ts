@@ -21,11 +21,17 @@ import { groupFailures } from './failure-groups.js';
 import { loadPackageMeta, type PackageMeta } from './package-meta.js';
 import { resolveContainedRealPath, resolveWorkingDir } from './path-policy.js';
 import {
-  buildListTestsCmd,
+  exactFileFilter,
+  findPlaywrightCli,
+  windowsFileFilter,
+  withLocalBins,
+} from './playwright-cli.js';
+import {
   collectFailedSpecs,
   collectSpecs,
   isStaleFailureId,
   listErrorTexts,
+  listTestsArgs,
   parseFullListJson,
   parseListJson,
   parseListSummaryJson,
@@ -46,6 +52,27 @@ function runPlaywright(cmd: string[], cwd: string, timeoutMs: number, env: NodeJ
     timeout: timeoutMs,
     maxBuffer: 10 * 1024 * 1024,
   });
+}
+
+/** The command prefix and environment that start the Playwright CLI for `dir`. */
+function preparePlaywright(
+  config: ServerConfig,
+  dir: string,
+  envOverrides: Record<string, string> | undefined
+) {
+  const childEnv = validateEnvOverrides(config.allowedEnv, envOverrides);
+  if ('error' in childEnv) return childEnv;
+  const cli = findPlaywrightCli(dir);
+  if (cli === null) {
+    return {
+      error: `Playwright was not found in "${dir}" or a parent folder. Install @playwright/test in the project.`,
+    };
+  }
+  return {
+    cmd: [process.execPath, cli],
+    env: withLocalBins(childEnv.env, dir),
+    envKeys: childEnv.keys,
+  };
 }
 
 interface ResponseOptions {
@@ -257,14 +284,14 @@ function validateSpecCandidate(
 
 function resolveSpecArgument(wdDir: string, spec: string): ResolvedSpecArgument {
   const direct = validateSpecCandidate(wdDir, spec, spec);
-  if (direct.ok) return { ok: true, arg: direct.path };
+  if (direct.ok) return { ok: true, arg: exactFileFilter(direct.path) };
   if (!direct.missing) return { ok: false, response: direct.response };
 
   const location = parseLocationSuffix(spec);
   if (!location) return { ok: false, response: direct.response };
 
   const filtered = validateSpecCandidate(wdDir, spec, location.path);
-  if (filtered.ok) return { ok: true, arg: `${filtered.path}${location.suffix}` };
+  if (filtered.ok) return { ok: true, arg: `${exactFileFilter(filtered.path)}${location.suffix}` };
 
   return { ok: false, response: filtered.response };
 }
@@ -404,10 +431,10 @@ export function createServer(options: CreateServerOptions = {}) {
       pretty,
     }) => {
       return withWorkingDir(config, workingDirectory, async (wd) => {
-        const childEnv = validateEnvOverrides(config.allowedEnv, env);
-        if ('error' in childEnv) return err(childEnv.error);
+        const playwright = preparePlaywright(config, wd.dir, env);
+        if ('error' in playwright) return err(playwright.error);
 
-        const cmd = ['npx', 'playwright', 'test'];
+        const cmd = [...playwright.cmd, 'test'];
         if (spec) {
           const specArg = resolveSpecArgument(wd.dir, spec);
           if (!specArg.ok) return specArg.response;
@@ -428,8 +455,8 @@ export function createServer(options: CreateServerOptions = {}) {
             cmd,
             wd.dir,
             effectiveTimeout,
-            childEnv.env,
-            childEnv.keys
+            playwright.env,
+            playwright.envKeys
           );
           if ('error' in started) return err(started.error);
           // "summary" and "failures" were accepted and ignored before background
@@ -445,7 +472,7 @@ export function createServer(options: CreateServerOptions = {}) {
           return err('detail "progress" applies only to background runs (wait: false).');
         }
 
-        const result = runPlaywright(cmd, wd.dir, effectiveTimeout, childEnv.env);
+        const result = runPlaywright(cmd, wd.dir, effectiveTimeout, playwright.env);
         const failure = spawnFailure(
           result,
           `Playwright test run exceeded the ${effectiveTimeout}ms timeout and was killed.`
@@ -842,15 +869,12 @@ export function createServer(options: CreateServerOptions = {}) {
         );
       }
       return withWorkingDir(config, workingDirectory, (wd) => {
-        const childEnv = validateEnvOverrides(config.allowedEnv, env);
-        if ('error' in childEnv) return err(childEnv.error);
+        const playwright = preparePlaywright(config, wd.dir, env);
+        if ('error' in playwright) return err(playwright.error);
 
-        const result = runPlaywright(
-          buildListTestsCmd({ tag, project, spec, grep, grepInvert }),
-          wd.dir,
-          timeout,
-          childEnv.env
-        );
+        const fileFilter = spec && process.platform === 'win32' ? windowsFileFilter(spec) : spec;
+        const args = listTestsArgs({ tag, project, spec: fileFilter, grep, grepInvert });
+        const result = runPlaywright([...playwright.cmd, ...args], wd.dir, timeout, playwright.env);
         const failure = spawnFailure(
           result,
           `Listing Playwright tests exceeded the ${timeout}ms timeout and was killed.`

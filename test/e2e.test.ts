@@ -25,8 +25,8 @@ import {
   writeFileSync,
 } from 'fs';
 import { setTimeout as delay } from 'timers/promises';
-import { homedir } from 'os';
-import { join, resolve } from 'path';
+import { homedir, tmpdir } from 'os';
+import { dirname, isAbsolute, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import pkg from '../package.json' with { type: 'json' };
 import type { FailedTestsResponse, FailureGroupsResponse } from '../src/csv-responses.js';
@@ -178,6 +178,8 @@ describe.skipIf(!existsSync(DIST_INDEX))('MCP stdio protocol negotiation', () =>
 });
 
 let client: Client;
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function parseResult(result: Awaited<ReturnType<typeof client.callTool>>) {
   expect(result.isError).toBeFalsy();
@@ -438,7 +440,6 @@ describe.skipIf(!existsSync(DIST_INDEX) || !fixtureInstalled())('list_tests CLI 
 describe.skipIf(!existsSync(DIST_INDEX) || !fixtureInstalled())(
   'list_tests summary without projects',
   () => {
-    const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     let cwd: string;
     const summary = new Client({ name: 'summary-client', version: '1.0.0' });
     const listTests = (args: Record<string, unknown>) =>
@@ -558,6 +559,204 @@ test('other', () => {});`,
     });
   }
 );
+
+describe.skipIf(!existsSync(DIST_INDEX) || !fixtureInstalled())(
+  'project folder with spaces',
+  () => {
+    // Shell syntax of both cmd.exe and POSIX shells. No shell may ever interpret these.
+    const SHELL_TEXTS = [
+      'a & echo injected > injected.txt',
+      '%PATH%',
+      '"; echo injected > injected.txt; "',
+      '$(echo injected > injected.txt)',
+    ];
+    let cwd: string;
+    const spaced = new Client({ name: 'spaces-client', version: '1.0.0' });
+    const call = async (name: string, args: Record<string, unknown>) =>
+      parseResult(await spaced.callTool({ name, arguments: { ...args, format: 'json' } }));
+
+    async function runInBackground(args: Record<string, unknown>) {
+      let status = await call('run_tests', { ...args, wait: false });
+      const { runId } = status;
+      while (status.state === 'running') {
+        await delay(100);
+        status = await call('get_run_status', { runId });
+      }
+      return status;
+    }
+
+    beforeAll(async () => {
+      cwd = mkdtempSync(join(PW_PROJECT, 'summary- with spaces '));
+      const testFile = (...titles: string[]) =>
+        `import { test } from '@playwright/test';\n` +
+        titles
+          .map((title) => {
+            const body = title === 'fails' ? "throw new Error('expected failure');" : '';
+            return `test(${JSON.stringify(title)}, () => { ${body} });\n`;
+          })
+          .join('');
+      const files = {
+        'playwright.config.ts': `export default {
+        testDir: './tests',
+        reporter: [['json', { outputFile: 'test-results/results.json' }]],
+        projects: [{ name: 'web' }, { name: 'mobile', testDir: './my mobile' }],
+      };`,
+        'tests/my users/cart.spec.ts': testFile('passes', 'fails'),
+        'tests/my users/shopping-cart.spec.ts': testFile('other'),
+        'tests/[id] (new).spec.ts': testFile('special'),
+        'tests/shell.spec.ts': testFile(...SHELL_TEXTS),
+        'my mobile/cart.spec.ts': testFile('mobile'),
+      };
+      for (const [name, content] of Object.entries(files)) {
+        mkdirSync(dirname(join(cwd, name)), { recursive: true });
+        writeFileSync(join(cwd, name), content);
+      }
+      await spaced.connect(serverTransport(cwd));
+    });
+    afterAll(async () => {
+      await spaced.close();
+      rmSync(cwd, { recursive: true, force: true, maxRetries: 5 });
+    });
+
+    it('runs only the selected file, waiting or in the background', async () => {
+      const spec = 'tests/my users/cart.spec.ts';
+      const { stats, tests } = await call('run_tests', { spec, detail: 'full' });
+      expect(stats).toMatchObject({ expected: 1, unexpected: 1, skipped: 0 });
+      expect(tests.map((t: { title: string }) => t.title)).toEqual(['passes', 'fails']);
+
+      const status = await runInBackground({ spec });
+      expect(status).toMatchObject({ state: 'failed', exitCode: 1, error: null });
+      expect(status.stats).toMatchObject({ expected: 1, unexpected: 1, skipped: 0 });
+    });
+
+    it.each([
+      ['tests/[id] (new).spec.ts', 'special'],
+      ['tests/my users/cart.spec.ts:2', 'passes'],
+    ])('runs the test of %s', async (spec, title) => {
+      const { tests } = await call('run_tests', { spec, detail: 'full' });
+      expect(tests).toMatchObject([{ title }]);
+    });
+
+    it('lists only the tests of each summarized file', async () => {
+      const { files } = await call('list_tests', { detail: 'summary' });
+      expect(files).toHaveLength(5);
+      expect(files.filter(({ file }: { file: string }) => isAbsolute(file))).toHaveLength(1);
+
+      for (const { project, file, tests } of files) {
+        const spec = `${isAbsolute(file) ? '' : '/'}${escapeRegExp(file)}$`;
+        const listed = await call('list_tests', { detail: 'summary', spec });
+        expect(listed.files).toEqual([{ project, file, tests }]);
+      }
+    });
+
+    it.each(SHELL_TEXTS)('passes %s to Playwright unchanged', async (text) => {
+      const grep = escapeRegExp(text);
+      const listed = await call('list_tests', { grep });
+      expect(listed.tests).toMatchObject([{ title: text }]);
+      const run = await call('run_tests', { tag: grep, detail: 'full' });
+      expect(run.tests).toMatchObject([{ title: text }]);
+      expect(await runInBackground({ tag: grep })).toMatchObject({ stats: { expected: 1 } });
+
+      const unknown = await spaced.callTool({ name: 'list_tests', arguments: { project: text } });
+      expect((unknown.content as TextContent[])[0].text).toContain(`"${text}" not found`);
+      expect(existsSync(join(cwd, 'injected.txt'))).toBe(false);
+    });
+  }
+);
+
+describe.skipIf(!existsSync(DIST_INDEX))('project without Playwright', () => {
+  it('reports the missing installation and keeps the server running', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'pw-report-mcp-none-'));
+    const missing = new Client({ name: 'missing-client', version: '1.0.0' });
+    try {
+      await missing.connect(serverTransport(cwd));
+      for (const [name, args] of [
+        ['run_tests', {}],
+        ['run_tests', { wait: false }],
+        ['list_tests', {}],
+      ] as const) {
+        const result = await missing.callTool({ name, arguments: args });
+        expect(result.isError).toBe(true);
+        expect((result.content as TextContent[])[0].text).toContain('Playwright was not found');
+      }
+      const status = await missing.callTool({ name: 'get_run_status', arguments: {} });
+      expect(status.isError).toBeFalsy();
+    } finally {
+      await missing.close();
+      rmSync(cwd, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+});
+
+describe.skipIf(SKIP)('timed-out run', () => {
+  const isAlive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  it.concurrent.each([true, false])(
+    'leaves no Playwright or browser process with wait %s',
+    async (wait) => {
+      const cwd = mkdtempSync(join(PW_PROJECT, 'summary-timeout-'));
+      const hanging = new Client({ name: 'timeout-client', version: '1.0.0' });
+      let pids: number[] = [];
+      try {
+        writeFileSync(join(cwd, 'playwright.config.ts'), 'export default { timeout: 0 };');
+        // A busy worker cannot shut itself down, so on Windows the server must stop
+        // it. On POSIX, a foreground timeout relies on the worker closing itself.
+        writeFileSync(
+          join(cwd, 'hang.spec.ts'),
+          `import { chromium, test } from '@playwright/test';
+import { writeFileSync } from 'fs';
+test('hangs', async () => {
+  const browser = await chromium.launchServer();
+  writeFileSync('pids.json', JSON.stringify([process.ppid, process.pid, browser.process().pid]));
+  if (process.platform === 'win32') for (;;);
+  await new Promise(() => {});
+});`
+        );
+        await hanging.connect(serverTransport(cwd));
+        const result = await hanging.callTool({
+          name: 'run_tests',
+          arguments: { wait, timeout: 15_000, format: 'json' },
+        });
+        if (wait) {
+          expect(result.isError).toBe(true);
+          expect((result.content as TextContent[])[0].text).toContain('exceeded the 15000ms');
+        } else {
+          let status = parseResult(result);
+          const { runId } = status;
+          while (status.state === 'running') {
+            await delay(200);
+            status = parseResult(
+              await hanging.callTool({
+                name: 'get_run_status',
+                arguments: { runId, format: 'json' },
+              })
+            );
+          }
+          expect(status.state).toBe('timedOut');
+        }
+
+        // Written only after the browser started, so the run did hang where intended.
+        pids = JSON.parse(readFileSync(join(cwd, 'pids.json'), 'utf8'));
+        expect(pids).toHaveLength(3);
+        const deadline = Date.now() + 15_000;
+        while (pids.some(isAlive) && Date.now() < deadline) await delay(200);
+        expect(pids.map(isAlive)).toEqual([false, false, false]);
+      } finally {
+        for (const pid of pids.filter(isAlive)) process.kill(pid, 'SIGKILL');
+        await hanging.close();
+        rmSync(cwd, { recursive: true, force: true, maxRetries: 5 });
+      }
+    },
+    90_000
+  );
+});
 
 describe.skipIf(SKIP)('MCP server e2e — fixture Playwright project', () => {
   beforeAll(async () => {

@@ -674,12 +674,12 @@ Lists tests without running them. By default, each test appears once with its sp
 
 Playwright applies the filters itself, so they behave as they do in its [CLI](https://playwright.dev/docs/test-cli). A test must pass every filter you supply. The exception is tests in projects that the selected ones depend on: as in the CLI, they are listed whatever the other filters are.
 
-| Input        | CLI equivalent  | Matching                                                                                                                                                                                                                          |
-| ------------ | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `project`    | `--project`     | Case-insensitive project name. `*` is a wildcard. An array selects every project that matches any entry.                                                                                                                          |
-| `spec`       | file argument   | Case-insensitive regular expression matched against the absolute file path, e.g. `checkout.spec.ts`. Escape special characters such as `[` and `(` in file names. Add `:line` or `:line:column` to select tests at that location. |
-| `grep`       | `--grep`        | Case-insensitive regular expression matched against the project name, file, `describe` titles, test title, and tags, joined by spaces.                                                                                            |
-| `grepInvert` | `--grep-invert` | Same as `grep`, but matching tests are left out.                                                                                                                                                                                  |
+| Input        | CLI equivalent  | Matching                                                                                                                                                                                                                                                                         |
+| ------------ | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `project`    | `--project`     | Case-insensitive project name. `*` is a wildcard. An array selects every project that matches any entry.                                                                                                                                                                         |
+| `spec`       | file argument   | Case-insensitive regular expression matched against the absolute file path, e.g. `checkout.spec.ts`. Escape special characters such as `[` and `(` in file names. On Windows, `/` also matches the `\` in paths. Add `:line` or `:line:column` to select tests at that location. |
+| `grep`       | `--grep`        | Case-insensitive regular expression matched against the project name, file, `describe` titles, test title, and tags, joined by spaces.                                                                                                                                           |
+| `grepInvert` | `--grep-invert` | Same as `grep`, but matching tests are left out.                                                                                                                                                                                                                                 |
 
 When `detail` is `summary` or `full`, or any of these four filters is set, the tool returns an error whenever Playwright exits with a failure. This includes unknown projects, invalid regular expressions, spec files that cannot be loaded, and filters that match no tests. The error contains Playwright's message. Without them, a request that finds no tests returns `"count": 0`.
 
@@ -876,7 +876,7 @@ The `env` argument is off until the operator sets `PW_ALLOWED_ENV` in `.mcp.json
 
 A hard denylist always wins over the allowlist (comparison is case-insensitive):
 
-- prefixes `NODE_`, `LD_`, `DYLD_`, `NPM_CONFIG_` (the child is launched with `npx`, which reads npm config from the environment)
+- prefixes `NODE_`, `LD_`, `DYLD_`, `NPM_CONFIG_` (npm commands started by Playwright, such as a `webServer`, read npm config from the environment)
 - `PATH`, `HOME`, `DOTENV_CONFIG_PATH`
 - proxy variables `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, `FTP_PROXY`
 - any name matching `PASSWORD`, `SECRET`, `TOKEN`, `API_KEY`, `ACCESS_KEY`, `CREDENTIAL`, `PRIVATE_KEY`, `AUTH_SOCK`, or `AUTH_CONFIG`
@@ -937,8 +937,9 @@ Secrets (basic auth, passwords, API keys) stay in the project `.env` or in MCP *
 
 ## Requirements
 
+- macOS, Linux, or Windows
 - Node.js 22+
-- `@playwright/test` 1.40 or later
+- `@playwright/test` 1.40 or later, installed in the project folder or a parent folder
 - JSON reporter configured in your Playwright project
 
 Playwright's default reporters (`list` locally, `dot` on CI) write to stdout only — they produce no file that can be read after the run. Add the JSON reporter alongside whatever reporters you already use:

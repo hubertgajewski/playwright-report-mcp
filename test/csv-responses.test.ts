@@ -722,7 +722,7 @@ describe('CSV run status carries the same data as JSON', () => {
       expect(readRunStatus(finished.rows, detail)).toEqual(finished.json);
       expect(finished.json).toMatchObject({ state: 'failed', exitCode: 1, stats });
       if (detail === 'full') {
-        expect(finished.rows[0]).toMatchObject({ executable: 'npx', arg4: '@a, "b"' });
+        expect(finished.rows[0]).toMatchObject({ executable: process.execPath, arg4: '@a, "b"' });
       }
     }
   );

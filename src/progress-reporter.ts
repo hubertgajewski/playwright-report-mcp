@@ -21,7 +21,7 @@ export default class ProgressReporter {
   }
 
   private report() {
-    // npx forwards stderr, leaving stdout (including JSON) intact.
+    // Use stderr to leave stdout (including JSON) intact.
     process.stderr.write(`${process.env.PW_MCP_RUN_ID}[${this.started.size}/${this.total}]\n`);
   }
 }
