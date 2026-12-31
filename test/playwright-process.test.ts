@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { setTimeout as delay } from 'timers/promises';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync } from 'fs';
+import { rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
@@ -22,8 +23,10 @@ const isAlive = (pid: number) => {
 
 const directories: string[] = [];
 
-afterAll(() => {
-  for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
+afterAll(async () => {
+  // Windows cannot remove the working directory of a process that is still exiting.
+  const options = { recursive: true, force: true, maxRetries: 8, retryDelay: 200 };
+  await Promise.all(directories.map((dir) => rm(dir, options)));
 });
 
 function run(script: string, timeoutMs = 30_000) {
@@ -120,9 +123,15 @@ describe('runPlaywright', () => {
 
   it('times out when the command has exited but its output stays open', async () => {
     const startedAt = Date.now();
-    const { result } = run(leaveChild(true), 2_000);
-    expect((await result).timedOut).toBe(true);
-    expect(Date.now() - startedAt).toBeLessThan(8_000);
+    const { cwd, result } = run(leaveChild(true), 2_000);
+    const { timedOut } = await result;
+    const elapsedMs = Date.now() - startedAt;
+    const pid = Number(readFileSync(join(cwd, 'child'), 'utf8'));
+    // Otherwise the output was not open until the timeout.
+    expect(isAlive(pid)).toBe(true);
+    process.kill(pid, 'SIGKILL');
+    expect(timedOut).toBe(true);
+    expect(elapsedMs).toBeLessThan(8_000);
   }, 20_000);
 
   it.skipIf(process.platform === 'win32')(
