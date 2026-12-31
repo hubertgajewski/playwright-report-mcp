@@ -26,7 +26,7 @@ import {
 } from 'fs';
 import { setTimeout as delay } from 'timers/promises';
 import { homedir, tmpdir } from 'os';
-import { dirname, isAbsolute, join, resolve } from 'path';
+import { dirname, isAbsolute, join, normalize, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import pkg from '../package.json' with { type: 'json' };
 import type { FailedTestsResponse, FailureGroupsResponse } from '../src/csv-responses.js';
@@ -282,12 +282,12 @@ describe.skipIf(!existsSync(DIST_INDEX) || !fixtureInstalled())('list_tests CLI 
     return `Total: ${plural(count, 'test')} in ${plural(fileCount, 'file')}`;
   }
 
-  /** Renders a full-detail response the way the CLI prints its inventory. */
+  /** Renders a full-detail response the way the CLI prints its inventory, with native paths. */
   function asCliLines(data: { count: number; fileCount: number; tests: Entry[] }) {
     return [
       ...data.tests.map(
         (t) =>
-          `  [${t.project}] › ${[`${t.file}:${t.line}:${t.column}`, ...t.suites, t.title].join(' › ')}`
+          `  [${t.project}] › ${[`${normalize(t.file)}:${t.line}:${t.column}`, ...t.suites, t.title].join(' › ')}`
       ),
       totalLine(data),
     ];
