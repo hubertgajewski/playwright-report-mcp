@@ -4,7 +4,7 @@
  * Playwright project at test/fixtures/pw-project/.
  *
  * Skipped automatically (with a console.warn) when the Playwright Chromium
- * browser is not present in the local browser cache.
+ * browser is not present in the local browser cache. In CI this is an error.
  */
 
 import { afterAll, assert, beforeAll, describe, expect, it } from 'vitest';
@@ -36,6 +36,7 @@ import type { FailedTestsResult, FullFailedTestsResult } from './helpers/mcp.js'
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const PW_PROJECT = resolve(__dirname, 'fixtures/pw-project');
 const DIST_INDEX = resolve(__dirname, '../dist/index.js');
+const PW_CLI = join(PW_PROJECT, 'node_modules/@playwright/test/cli.js');
 
 function fixtureInstalled(): boolean {
   return existsSync(join(PW_PROJECT, 'node_modules', '.bin', 'playwright'));
@@ -62,7 +63,10 @@ if (!chromiumInstalled())
 
 const SKIP = skipReasons.length > 0;
 if (SKIP) {
-  console.warn('[e2e] e2e suite skipped:\n' + skipReasons.map((r) => `  • ${r}`).join('\n'));
+  const message = '[e2e] e2e suite skipped:\n' + skipReasons.map((r) => `  • ${r}`).join('\n');
+  // A skipped suite must not pass as a green CI job.
+  if (process.env.CI) throw new Error(message);
+  console.warn(message);
 }
 
 type TextContent = { type: 'text'; text: string };
@@ -253,8 +257,9 @@ describe.skipIf(!existsSync(DIST_INDEX) || !fixtureInstalled())('list_tests CLI 
 
   function cliList(args: string[]) {
     const { status, stdout, stderr } = spawnSync(
-      'npx',
-      ['playwright', 'test', '--list', '--reporter=list', ...args],
+      // Not `npx`, which is a .cmd file on Windows and cannot be started without a shell.
+      process.execPath,
+      [PW_CLI, 'test', '--list', '--reporter=list', ...args],
       { cwd, encoding: 'utf8' }
     );
     return { status, stderr, lines: stdout.trim().split('\n').slice(1) };

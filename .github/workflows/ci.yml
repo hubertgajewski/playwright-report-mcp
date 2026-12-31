@@ -68,3 +68,26 @@ jobs:
       # redundant npm ci --prefix that `npm run test:e2e` would otherwise add.
       - name: Run e2e tests
         run: npx vitest run --config vitest.e2e.config.ts
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      # The e2e suite looks for browsers here instead of in the Linux default cache.
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.pw-browsers
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - name: Install fixture project dependencies
+        run: npm ci --prefix test/fixtures/pw-project
+      - name: Install Playwright browsers
+        run: npx playwright install chromium
+        working-directory: test/fixtures/pw-project
+      - name: Run e2e tests
+        run: npx vitest run --config vitest.e2e.config.ts

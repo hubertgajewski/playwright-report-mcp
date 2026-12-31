@@ -70,6 +70,7 @@ describe('CI workflow', () => {
     expect(extractJobTimeouts(readWorkflow())).toEqual({
       test: 5,
       e2e: 10,
+      windows: 15,
     });
   });
 
