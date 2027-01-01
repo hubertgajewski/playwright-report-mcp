@@ -1000,8 +1000,14 @@ test('loads slowly', () => {});`;
       const specs = {
         background: sleepingTest(SLOW_MS),
         active: slowToLoad,
-        waiting: sleepingTest(0),
-        next: sleepingTest(0),
+        waiting: `require('fs').writeFileSync('loaded', '');`,
+        // Passes only if the cancelled process is gone when this run starts.
+        next: `import { expect, test } from '@playwright/test';
+import { readFileSync } from 'fs';
+test('runs alone', () => {
+  const pid = Number(readFileSync('../active/pid', 'utf8'));
+  expect(() => process.kill(pid, 0)).toThrow('ESRCH');
+});`,
       };
       await withProjects(specs, async (server, root) => {
         const call = (name: string, args: Record<string, unknown>) => {
@@ -1023,16 +1029,18 @@ test('loads slowly', () => {});`;
         await waitForFile(join(root, 'background', 'started'));
 
         waiting.cancel();
-        await delay(1_000);
+        // Longer than the 3 seconds after which a run that is being stopped is killed.
+        await delay(4_000);
         const pid = Number(readFileSync(join(root, 'active', 'pid'), 'utf8'));
         expect(isAlive(pid)).toBe(true);
 
-        const cancelledAt = Date.now();
         active.cancel();
-        expect(parseResult(await next.result).stats).toMatchObject({ expected: 1 });
-        expect(isAlive(pid)).toBe(false);
-        expect(Date.now() - cancelledAt).toBeLessThan(20_000);
-        expect(existsSync(join(root, 'waiting', 'started'))).toBe(false);
+        await vi.waitFor(() => expect(isAlive(pid)).toBe(false), {
+          timeout: 10_000,
+          interval: 100,
+        });
+        expect(parseResult(await next.result).stats).toMatchObject({ expected: 1, unexpected: 0 });
+        expect(existsSync(join(root, 'waiting', 'loaded'))).toBe(false);
         expect(await finishedStatus(server, runId)).toMatchObject({
           state: 'completed',
           exitCode: 0,

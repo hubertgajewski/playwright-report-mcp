@@ -10,6 +10,7 @@ const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
 const running = new Set<ChildProcess>();
+const stopping = new WeakSet<ChildProcess>();
 let shuttingDown = false;
 
 export interface PlaywrightResult {
@@ -115,9 +116,12 @@ export function runPlaywright(
 
 /**
  * Stop Playwright and everything it started: test workers, browsers, and the
- * `webServer` of the project.
+ * `webServer` of the project. Another call for the same child can only shorten the grace
+ * period, because a second SIGINT would interrupt the cleanup of Playwright.
  */
 export function stopPlaywright(child: ChildProcess, graceMs = STOP_GRACE_MS) {
+  const isFirstStop = !stopping.has(child);
+  stopping.add(child);
   const hasExited = () => child.exitCode !== null || child.signalCode !== null;
   // A process that outlives Playwright can keep the inherited output open, which would
   // delay the `close` event of the child.
@@ -133,7 +137,7 @@ export function stopPlaywright(child: ChildProcess, graceMs = STOP_GRACE_MS) {
     // tree can be found only while Playwright is running.
     const taskkill = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
     const args = ['/pid', String(child.pid), '/T', '/F'];
-    if (!hasExited()) {
+    if (isFirstStop && !hasExited()) {
       execFile(taskkill, args, { timeout: STOP_GRACE_MS }, () => child.kill('SIGKILL'));
     }
     return;
@@ -167,7 +171,7 @@ export function stopPlaywright(child: ChildProcess, graceMs = STOP_GRACE_MS) {
     return;
   }
   child.once('exit', killRemaining);
-  child.kill('SIGINT');
+  if (isFirstStop) child.kill('SIGINT');
 }
 
 /** Stop all active runs and start no others. Resolves when they have ended. */

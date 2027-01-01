@@ -228,6 +228,27 @@ describe('runPlaywright', () => {
     20_000
   );
 
+  it.skipIf(process.platform === 'win32')(
+    'interrupts a command once when it is stopped again with a shorter grace period',
+    async () => {
+      const cwd = mkdtempSync(join(tmpdir(), 'playwright-process-'));
+      directories.push(cwd);
+      const script = `process.on('SIGINT', () => require('fs').appendFileSync('signals', 'x'));
+        require('fs').writeFileSync('started', '');
+        setInterval(() => {}, 1000);`;
+      const child = spawnPlaywright([process.execPath, '-e', script], cwd, process.env);
+      const closed = new Promise((done) => child.once('close', done));
+      await waitForFile(join(cwd, 'started'));
+
+      stopPlaywright(child, 20_000);
+      await waitForFile(join(cwd, 'signals'));
+      stopPlaywright(child, 500);
+      expect(await Promise.race([closed.then(() => 'closed'), delay(5_000)])).toBe('closed');
+      expect(readFileSync(join(cwd, 'signals'), 'utf8')).toBe('x');
+    },
+    20_000
+  );
+
   it.skipIf(process.platform === 'win32')('lets the command shut down by itself', async () => {
     const { result } = run(
       `process.on('SIGINT', () => { console.log('cleaned up'); process.exit(130); });
