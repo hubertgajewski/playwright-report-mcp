@@ -10,6 +10,7 @@ const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
 const running = new Set<ChildProcess>();
+const stopping = new WeakSet<ChildProcess>();
 let shuttingDown = false;
 
 export interface PlaywrightResult {
@@ -45,12 +46,13 @@ export function startTimeout(callback: () => void, timeoutMs: number) {
   return setTimeout(callback, Math.min(timeoutMs, MAX_TIMER_MS));
 }
 
-/** Run Playwright to the end without blocking the server. */
+/** Run Playwright until it ends or `signal` aborts, without blocking the server. */
 export function runPlaywright(
   cmd: string[],
   cwd: string,
   timeoutMs: number,
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  signal: AbortSignal
 ): Promise<PlaywrightResult> {
   return new Promise((resolve) => {
     const stdout: Buffer[] = [];
@@ -59,11 +61,12 @@ export function runPlaywright(
     let timedOut = false;
     let error: Error | undefined;
     let timeout: ReturnType<typeof setTimeout> | undefined;
-    const finish = (status: number | null, signal: NodeJS.Signals | null) => {
+    const finish = (status: number | null, exitSignal: NodeJS.Signals | null) => {
       clearTimeout(timeout);
+      signal.removeEventListener('abort', cancel);
       resolve({
         status,
-        signal,
+        signal: exitSignal,
         stdout: Buffer.concat(stdout).toString(),
         stderr: Buffer.concat(stderr).toString(),
         timedOut,
@@ -71,8 +74,18 @@ export function runPlaywright(
       });
     };
 
+    const stop = (reason: string) => {
+      if (timedOut || error) return;
+      error = new Error(reason);
+      clearTimeout(timeout);
+      stopPlaywright(child);
+    };
+    const cancel = () => stop('the call was cancelled');
+
     let child: ReturnType<typeof spawnPlaywright>;
     try {
+      // A call can be cancelled while it waits for its turn.
+      if (signal.aborted) throw new Error('the call was cancelled');
       child = spawnPlaywright(cmd, cwd, env);
     } catch (e) {
       error = e as Error;
@@ -84,11 +97,7 @@ export function runPlaywright(
       if (timedOut || error) return;
       chunks.push(chunk);
       outputBytes += chunk.length;
-      if (outputBytes > MAX_OUTPUT_BYTES) {
-        error = new Error('the output is larger than 10 MB');
-        clearTimeout(timeout);
-        stopPlaywright(child);
-      }
+      if (outputBytes > MAX_OUTPUT_BYTES) stop('the output is larger than 10 MB');
     };
     child.stdout.on('data', collect(stdout));
     child.stderr.on('data', collect(stderr));
@@ -97,6 +106,7 @@ export function runPlaywright(
       finish(null, null);
     });
     child.once('close', finish);
+    signal.addEventListener('abort', cancel);
     timeout = startTimeout(() => {
       timedOut = true;
       stopPlaywright(child);
@@ -106,9 +116,12 @@ export function runPlaywright(
 
 /**
  * Stop Playwright and everything it started: test workers, browsers, and the
- * `webServer` of the project.
+ * `webServer` of the project. Another call for the same child can only shorten the grace
+ * period, because a second SIGINT would interrupt the cleanup of Playwright.
  */
 export function stopPlaywright(child: ChildProcess, graceMs = STOP_GRACE_MS) {
+  const isFirstStop = !stopping.has(child);
+  stopping.add(child);
   const hasExited = () => child.exitCode !== null || child.signalCode !== null;
   // A process that outlives Playwright can keep the inherited output open, which would
   // delay the `close` event of the child.
@@ -124,7 +137,7 @@ export function stopPlaywright(child: ChildProcess, graceMs = STOP_GRACE_MS) {
     // tree can be found only while Playwright is running.
     const taskkill = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
     const args = ['/pid', String(child.pid), '/T', '/F'];
-    if (!hasExited()) {
+    if (isFirstStop && !hasExited()) {
       execFile(taskkill, args, { timeout: STOP_GRACE_MS }, () => child.kill('SIGKILL'));
     }
     return;
@@ -158,7 +171,7 @@ export function stopPlaywright(child: ChildProcess, graceMs = STOP_GRACE_MS) {
     return;
   }
   child.once('exit', killRemaining);
-  child.kill('SIGINT');
+  if (isFirstStop) child.kill('SIGINT');
 }
 
 /** Stop all active runs and start no others. Resolves when they have ended. */
