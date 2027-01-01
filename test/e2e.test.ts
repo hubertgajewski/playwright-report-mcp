@@ -7,7 +7,7 @@
  * browser is not present in the local browser cache. In CI this is an error.
  */
 
-import { afterAll, assert, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, assert, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   Client,
   ProtocolErrorCode,
@@ -24,6 +24,8 @@ import {
   rmSync,
   writeFileSync,
 } from 'fs';
+import { createServer, type AddressInfo } from 'net';
+import { rm } from 'fs/promises';
 import { setTimeout as delay } from 'timers/promises';
 import { homedir, tmpdir } from 'os';
 import { dirname, isAbsolute, join, normalize, resolve } from 'path';
@@ -695,40 +697,109 @@ describe.skipIf(!existsSync(DIST_INDEX))('project without Playwright', () => {
   });
 });
 
-describe.skipIf(SKIP)('timed-out run', () => {
-  const isAlive = (pid: number) => {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch (e) {
-      return (e as NodeJS.ErrnoException).code !== 'ESRCH';
-    }
-  };
+/**
+ * Windows cannot remove the working directory of a running process. Stopped processes
+ * need a moment to disappear, but one that keeps running fails the test after 11 seconds.
+ */
+function removeUnusedDir(dir: string) {
+  return rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}
 
-  it.concurrent.each([true, false])(
-    'leaves no Playwright or browser process with wait %s',
-    async (wait) => {
-      const cwd = mkdtempSync(join(PW_PROJECT, 'summary-timeout-'));
-      const hanging = new Client({ name: 'timeout-client', version: '1.0.0' });
-      const pidFile = join(cwd, 'pids.json');
-      const readPids = (): number[] => JSON.parse(readFileSync(pidFile, 'utf8'));
-      try {
-        writeFileSync(join(cwd, 'playwright.config.ts'), 'export default { timeout: 0 };');
-        // A busy worker cannot shut itself down, so on Windows the server must stop
-        // it. On POSIX, a foreground timeout relies on the worker closing itself.
-        writeFileSync(
-          join(cwd, 'hang.spec.ts'),
-          `import { chromium, test } from '@playwright/test';
+function isAlive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address() as AddressInfo;
+  await new Promise((done) => server.close(done));
+  return port;
+}
+
+/**
+ * Connects to a server for a project whose only test starts a browser and then runs
+ * `hang`. `expectStopped` checks that Playwright, its worker, the browser, and the web
+ * server have started, and that all of them are gone before the deadline.
+ */
+async function withHangingProject(
+  hang: string,
+  test: (project: {
+    server: Client;
+    transport: StdioClientTransport;
+    readPids: () => number[];
+    expectStopped: (deadline: number) => Promise<void>;
+  }) => Promise<void>
+) {
+  const cwd = mkdtempSync(join(PW_PROJECT, 'summary-hanging-'));
+  const server = new Client({ name: 'hanging-client', version: '1.0.0' });
+  const pidFiles = ['pids.json', 'web-server.json'].map((name) => join(cwd, name));
+  const readPids = (): number[] =>
+    pidFiles.filter(existsSync).flatMap((file) => JSON.parse(readFileSync(file, 'utf8')));
+  const expectStopped = async (deadline: number) => {
+    // Written only after the browser started, so the run did hang where intended.
+    const pids = readPids();
+    expect(pids).toHaveLength(4);
+    while (pids.some(isAlive) && Date.now() < deadline) await delay(200);
+    expect(pids.map(isAlive)).toEqual([false, false, false, false]);
+    expect(Date.now()).toBeLessThan(deadline);
+  };
+  try {
+    const port = await freePort();
+    writeFileSync(
+      join(cwd, 'web-server.mjs'),
+      `import { writeFileSync } from 'fs';
+import { createServer } from 'http';
+writeFileSync('web-server.json', JSON.stringify([process.pid]));
+createServer((request, response) => response.end('ok')).listen(${port}, '127.0.0.1');`
+    );
+    writeFileSync(
+      join(cwd, 'playwright.config.ts'),
+      `export default {
+  timeout: 0,
+  webServer: { command: 'node web-server.mjs', url: 'http://127.0.0.1:${port}' },
+};`
+    );
+    writeFileSync(
+      join(cwd, 'hang.spec.ts'),
+      `import { chromium, test } from '@playwright/test';
 import { writeFileSync } from 'fs';
 test('hangs', async () => {
   const browser = await chromium.launchServer();
   writeFileSync('pids.json', JSON.stringify([process.ppid, process.pid, browser.process().pid]));
-  if (process.platform === 'win32') for (;;);
-  await new Promise(() => {});
+  ${hang}
 });`
-        );
-        await hanging.connect(serverTransport(cwd));
-        const result = await hanging.callTool({
+    );
+    const transport = serverTransport(cwd);
+    await server.connect(transport);
+    await test({ server, transport, readPids, expectStopped });
+  } finally {
+    for (const pid of readPids().filter(isAlive)) process.kill(pid, 'SIGKILL');
+    await server.close();
+    await removeUnusedDir(cwd);
+  }
+}
+
+// A busy worker cannot shut itself down, so the server must stop it.
+const BUSY = 'for (;;);';
+const WAITING = 'await new Promise(() => {});';
+
+describe.skipIf(SKIP)('timed-out run', () => {
+  it.concurrent.each([
+    { wait: true, test: 'busy', hang: BUSY },
+    { wait: false, test: 'busy', hang: BUSY },
+    { wait: true, test: 'waiting', hang: WAITING },
+  ])(
+    'leaves no Playwright, browser, or web server process with wait $wait and a $test test',
+    async ({ wait, hang }) => {
+      await withHangingProject(hang, async ({ server, expectStopped }) => {
+        const deadline = Date.now() + 15_000 + 10_000;
+        const result = await server.callTool({
           name: 'run_tests',
           arguments: { wait, timeout: 15_000, format: 'json' },
         });
@@ -736,32 +807,189 @@ test('hangs', async () => {
           expect(result.isError).toBe(true);
           expect((result.content as TextContent[])[0].text).toContain('exceeded the 15000ms');
         } else {
-          let status = parseResult(result);
-          const { runId } = status;
-          while (status.state === 'running') {
-            await delay(200);
-            status = parseResult(
-              await hanging.callTool({
-                name: 'get_run_status',
-                arguments: { runId, format: 'json' },
-              })
-            );
-          }
-          expect(status.state).toBe('timedOut');
+          expect((await finishedStatus(server, parseResult(result).runId)).state).toBe('timedOut');
+        }
+        await expectStopped(deadline);
+      });
+    },
+    90_000
+  );
+});
+
+describe.skipIf(SKIP)('closed server', () => {
+  it.concurrent.each([
+    { by: 'the client', wait: true },
+    { by: 'the client', wait: false },
+    // Windows ends the process at once, without a signal that it could handle.
+    ...(process.platform === 'win32' ? [] : [{ by: 'SIGTERM', wait: true }]),
+  ])(
+    'leaves no Playwright, browser, or web server process when closed by $by with wait $wait',
+    async ({ by, wait }) => {
+      await withHangingProject(BUSY, async ({ server, transport, readPids, expectStopped }) => {
+        const serverPid = transport.pid;
+        assert(serverPid);
+        const call = server.callTool({
+          name: 'run_tests',
+          arguments: { wait, timeout: 80_000 },
+        });
+        call.catch(() => {});
+        await vi.waitFor(() => expect(readPids()).toHaveLength(4), {
+          timeout: 30_000,
+          interval: 100,
+        });
+
+        const deadline = Date.now() + 6_000;
+        if (by === 'SIGTERM') process.kill(serverPid, by);
+        else await server.close();
+        await expectStopped(deadline);
+        await vi.waitFor(() => expect(isAlive(serverPid)).toBe(false), { timeout: 5_000 });
+      });
+    },
+    90_000
+  );
+});
+
+async function finishedStatus(from: Client, runId: string) {
+  for (;;) {
+    const status = parseResult(
+      await from.callTool({ name: 'get_run_status', arguments: { runId, format: 'json' } })
+    );
+    if (status.state !== 'running') return status;
+    await delay(200);
+  }
+}
+
+describe.skipIf(SKIP)('concurrent runs', () => {
+  const SLOW_MS = 25_000;
+
+  /** Starts a server for a folder with one Playwright project per entry of `specs`. */
+  async function withProjects(
+    specs: Record<string, string>,
+    test: (server: Client, root: string) => Promise<void>
+  ) {
+    const root = mkdtempSync(join(PW_PROJECT, 'summary-concurrent-'));
+    const server = new Client({ name: 'concurrent-client', version: '1.0.0' });
+    try {
+      for (const [name, spec] of Object.entries(specs)) {
+        mkdirSync(join(root, name));
+        writeFileSync(
+          join(root, name, 'playwright.config.ts'),
+          `export default {
+  timeout: 0,
+  reporter: [['json', { outputFile: 'test-results/results.json' }]],
+};`
+        );
+        writeFileSync(join(root, name, 'example.spec.ts'), spec);
+      }
+      await server.connect(serverTransport(root));
+      await test(server, root);
+    } finally {
+      await server.close();
+      await removeUnusedDir(root);
+    }
+  }
+
+  const sleepingTest = (ms: number) =>
+    `import { test } from '@playwright/test';
+import { writeFileSync } from 'fs';
+test('sleeps', async () => {
+  writeFileSync('started', '');
+  await new Promise((resolve) => setTimeout(resolve, ${ms}));
+});`;
+  const waitForFile = (file: string) =>
+    vi.waitFor(() => assert(existsSync(file), `${file} is missing`), {
+      timeout: 20_000,
+      interval: 100,
+    });
+
+  it.concurrent.each([
+    { tool: 'run_tests', slow: sleepingTest(SLOW_MS) },
+    {
+      tool: 'list_tests',
+      slow: `import { test } from '@playwright/test';
+import { writeFileSync } from 'fs';
+writeFileSync('started', '');
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${SLOW_MS});
+test('loads slowly', () => {});`,
+    },
+  ])(
+    'stops a background run on time and reports its status during $tool',
+    async ({ tool, slow }) => {
+      await withProjects({ stuck: sleepingTest(120_000), slow }, async (server, root) => {
+        const launchedAt = Date.now();
+        const started = parseResult(
+          await server.callTool({
+            name: 'run_tests',
+            arguments: {
+              workingDirectory: 'stuck',
+              wait: false,
+              timeout: 10_000,
+              format: 'json',
+            },
+          })
+        );
+        let foregroundDone = false;
+        const foreground = server
+          .callTool(
+            { name: tool, arguments: { workingDirectory: 'slow', timeout: 60_000 } },
+            { timeout: 80_000 }
+          )
+          .finally(() => (foregroundDone = true));
+        // A failed assertion below closes the server, which rejects this call.
+        foreground.catch(() => {});
+        await waitForFile(join(root, 'slow', 'started'));
+        expect(Date.now() - launchedAt).toBeLessThan(10_000);
+
+        const status = await finishedStatus(server, started.runId);
+        expect(foregroundDone).toBe(false);
+        expect(status.state).toBe('timedOut');
+        expect(status.elapsedMs).toBeLessThan(15_000);
+        expect(Date.now() - launchedAt).toBeLessThan(16_000);
+        expect((await foreground).isError).toBeFalsy();
+      });
+    },
+    120_000
+  );
+
+  it.concurrent(
+    'never overlaps two runs of one project',
+    async () => {
+      const spec = `import { test } from '@playwright/test';
+import { appendFileSync } from 'fs';
+test('logs', async () => {
+  appendFileSync('log.txt', 'start ');
+  await new Promise((resolve) => setTimeout(resolve, 5_000));
+  appendFileSync('log.txt', 'end ');
+});`;
+      await withProjects({ project: spec }, async (server, root) => {
+        const log = join(root, 'project', 'log.txt');
+        // The same directory where the file system ignores case, as on macOS and Windows.
+        const alias = existsSync(join(root, 'PROJECT')) ? 'PROJECT' : 'project';
+        const run = (wait: boolean, workingDirectory = 'project') =>
+          server.callTool({
+            name: 'run_tests',
+            arguments: { workingDirectory, wait, format: 'json' },
+          });
+        const errorText = (result: Awaited<ReturnType<typeof run>>) => {
+          expect(result.isError).toBe(true);
+          return (result.content as TextContent[])[0].text;
+        };
+
+        const foreground = [run(true), run(true)];
+        for (const call of foreground) call.catch(() => {});
+        await waitForFile(log);
+        expect(errorText(await run(false, alias))).toContain(
+          'A foreground Playwright run is active'
+        );
+        for (const result of await Promise.all(foreground)) {
+          expect(parseResult(result).stats).toMatchObject({ expected: 1, unexpected: 0 });
         }
 
-        // Written only after the browser started, so the run did hang where intended.
-        const pids = readPids();
-        expect(pids).toHaveLength(3);
-        const deadline = Date.now() + 15_000;
-        while (pids.some(isAlive) && Date.now() < deadline) await delay(200);
-        expect(pids.map(isAlive)).toEqual([false, false, false]);
-      } finally {
-        const leftover = existsSync(pidFile) ? readPids().filter(isAlive) : [];
-        for (const pid of leftover) process.kill(pid, 'SIGKILL');
-        await hanging.close();
-        rmSync(cwd, { recursive: true, force: true, maxRetries: 5 });
-      }
+        const { runId } = parseResult(await run(false));
+        expect(errorText(await run(true, alias))).toContain(runId);
+        expect((await finishedStatus(server, runId)).state).toBe('completed');
+        expect(readFileSync(log, 'utf8')).toBe('start end '.repeat(3));
+      });
     },
     90_000
   );

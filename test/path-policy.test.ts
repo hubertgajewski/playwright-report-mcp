@@ -1,6 +1,7 @@
 import {
   accessSync,
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -10,7 +11,7 @@ import {
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { fileURLToPath } from 'url';
-import { isInside, resolveContainedRealPath } from '../src/path-policy.js';
+import { isInside, isSameDir, resolveContainedRealPath } from '../src/path-policy.js';
 import {
   ALLOWED_DIRS,
   client,
@@ -50,6 +51,25 @@ describe('isInside — segment-level containment', () => {
 
   it('rejects a fully disjoint path', () => {
     expect(isInside('/a/b', '/c/d')).toBe(false);
+  });
+});
+
+describe('isSameDir', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pw-report-mcp-same-'));
+  const project = join(root, 'Project');
+  const otherCase = join(root, 'project');
+  mkdirSync(project);
+
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it('compares spellings in the way the file system does', () => {
+    expect(isSameDir(project, project)).toBe(true);
+    expect(isSameDir(project, otherCase)).toBe(existsSync(otherCase));
+  });
+
+  it('tells different and missing directories apart', () => {
+    expect(isSameDir(project, root)).toBe(false);
+    expect(isSameDir(project, join(root, 'missing'))).toBe(false);
   });
 });
 
@@ -305,6 +325,30 @@ describe('workingDirectory — symlink-based allowlist bypass (security)', () =>
     expect(text).toContain('PW_ALLOWED_DIRS');
     expect(spawnSyncMock).not.toHaveBeenCalled();
   });
+
+  it.each(['run_tests', 'list_tests'])(
+    'checks the workingDirectory of a waiting %s call when its turn comes',
+    async (name) => {
+      const args = { name, arguments: { workingDirectory: 'test/fixtures/symlink-escape' } };
+      mkdirSync(symlinkPath);
+      let replaced = false;
+      spawnSyncMock.mockClear();
+      spawnSyncMock.mockImplementationOnce(() => {
+        rmSync(symlinkPath, { recursive: true });
+        replaced = trySymlink(escapeTarget, symlinkPath);
+        return spawnSyncResult({ stdout: '{"suites":[]}' });
+      });
+
+      const [, waiting] = await Promise.all([client.callTool(args), client.callTool(args)]);
+
+      // Without symlink support, the directory is missing instead.
+      expect(waiting.isError).toBe(true);
+      if (replaced) {
+        expect((waiting.content as TextContent[])[0].text).toContain('resolves via symlink');
+      }
+      expect(spawnSyncMock).toHaveBeenCalledTimes(1);
+    }
+  );
 
   // A symlink whose target is still inside the allowlist (e.g. a convenience
   // link within the same project) must continue to work.

@@ -1,5 +1,4 @@
 import { McpServer } from '@modelcontextprotocol/server';
-import { spawnSync } from 'child_process';
 import { closeSync, constants, fstatSync, openSync } from 'fs';
 import { readUpTo } from './bounded-read.js';
 import { stripVTControlCharacters } from 'node:util';
@@ -19,13 +18,14 @@ import { validateEnvOverrides } from './env-policy.js';
 import { errorMessage } from './errors.js';
 import { groupFailures } from './failure-groups.js';
 import { loadPackageMeta, type PackageMeta } from './package-meta.js';
-import { resolveContainedRealPath, resolveWorkingDir } from './path-policy.js';
+import { isSameDir, resolveContainedRealPath, resolveWorkingDir } from './path-policy.js';
 import {
   exactFileFilter,
   findPlaywrightCli,
   windowsFileFilter,
   playwrightEnv,
 } from './playwright-cli.js';
+import { ForegroundQueue, runPlaywright, type PlaywrightResult } from './playwright-process.js';
 import {
   collectFailedSpecs,
   collectSpecs,
@@ -43,16 +43,6 @@ import {
   type PwReport,
 } from './results.js';
 import { RUN_STATUS_DETAIL_LEVELS, RunTracker } from './run-tracker.js';
-
-function runPlaywright(cmd: string[], cwd: string, timeoutMs: number, env: NodeJS.ProcessEnv) {
-  return spawnSync(cmd[0], cmd.slice(1), {
-    cwd,
-    env,
-    encoding: 'utf8',
-    timeout: timeoutMs,
-    maxBuffer: 10 * 1024 * 1024,
-  });
-}
 
 /** The command prefix and environment that start the Playwright CLI for `dir`. */
 function preparePlaywright(
@@ -222,11 +212,9 @@ const envField = z
     'Environment variable overrides for the Playwright child process. Each key must be listed in PW_ALLOWED_ENV. Dangerous names (NODE_*, NPM_CONFIG_*, PATH, proxies, secrets) are always rejected.'
   );
 
-function spawnFailure(result: ReturnType<typeof runPlaywright>, timeoutMessage: string) {
+function spawnFailure(result: PlaywrightResult, timeoutMessage: string) {
+  if (result.timedOut) return err(timeoutMessage);
   if (result.error) {
-    // Node's spawnSync({ timeout }) populates BOTH error.code='ETIMEDOUT' and signal='SIGTERM'
-    // when the timer fires, so this check must precede the generic spawn-failure branch.
-    if ('code' in result.error && result.error.code === 'ETIMEDOUT') return err(timeoutMessage);
     return err(`Failed to spawn Playwright: ${result.error.message}`);
   }
   if (result.status === null && result.signal) {
@@ -324,6 +312,8 @@ export function createServer(options: CreateServerOptions = {}) {
   const pkg = options.packageMeta ?? loadPackageMeta();
   const server = new McpServer({ name: pkg.name, version: pkg.version });
   const runTracker = new RunTracker(config);
+  const foreground = new ForegroundQueue();
+  let foregroundRunDir: string | null = null;
 
   const workingDirectoryField = z
     .string()
@@ -430,68 +420,83 @@ export function createServer(options: CreateServerOptions = {}) {
       format,
       pretty,
     }) => {
-      return withWorkingDir(config, workingDirectory, async (wd) => {
-        const playwright = preparePlaywright(config, wd.dir, env);
-        if ('error' in playwright) return err(playwright.error);
+      const run = async () =>
+        withWorkingDir(config, workingDirectory, async (wd) => {
+          const playwright = preparePlaywright(config, wd.dir, env);
+          if ('error' in playwright) return err(playwright.error);
 
-        const cmd = [...playwright.cmd, 'test'];
-        if (spec) {
-          const specArg = resolveSpecArgument(wd.dir, spec);
-          if (!specArg.ok) return specArg.response;
-          cmd.push(specArg.arg);
-        }
-        if (browser) cmd.push('--project', browser);
-        if (tag) cmd.push('--grep', tag);
-        if (updateSnapshots) cmd.push('--update-snapshots', updateSnapshots);
-        if (headed) cmd.push('--headed');
-        if (workers !== undefined) cmd.push('--workers', String(workers));
-        if (retries !== undefined) cmd.push('--retries', String(retries));
-        if (maxFailures !== undefined) cmd.push('--max-failures', String(maxFailures));
-        if (trace) cmd.push('--trace', trace);
+          const cmd = [...playwright.cmd, 'test'];
+          if (spec) {
+            const specArg = resolveSpecArgument(wd.dir, spec);
+            if (!specArg.ok) return specArg.response;
+            cmd.push(specArg.arg);
+          }
+          if (browser) cmd.push('--project', browser);
+          if (tag) cmd.push('--grep', tag);
+          if (updateSnapshots) cmd.push('--update-snapshots', updateSnapshots);
+          if (headed) cmd.push('--headed');
+          if (workers !== undefined) cmd.push('--workers', String(workers));
+          if (retries !== undefined) cmd.push('--retries', String(retries));
+          if (maxFailures !== undefined) cmd.push('--max-failures', String(maxFailures));
+          if (trace) cmd.push('--trace', trace);
 
-        const effectiveTimeout = timeout ?? 300_000;
-        if (wait === false) {
-          const started = runTracker.startTrackedRun(
-            cmd,
-            wd.dir,
-            effectiveTimeout,
-            playwright.env,
-            playwright.envKeys
+          const effectiveTimeout = timeout ?? 300_000;
+          if (wait === false) {
+            if (foregroundRunDir && isSameDir(foregroundRunDir, wd.dir)) {
+              return err(
+                `A foreground Playwright run is active for workingDirectory "${wd.dir}". ` +
+                  `Wait for it to finish before starting another run there.`
+              );
+            }
+            const started = runTracker.startTrackedRun(
+              cmd,
+              wd.dir,
+              effectiveTimeout,
+              playwright.env,
+              playwright.envKeys
+            );
+            if ('error' in started) return err(started.error);
+            // "summary" and "failures" were accepted and ignored before background
+            // detail existed, so they keep selecting the default.
+            return ok(
+              runTracker.runStatus(started.run, detail === 'full' ? 'full' : 'progress'),
+              runStatusCsv,
+              { format, pretty }
+            );
+          }
+
+          if (detail === 'progress') {
+            return err('detail "progress" applies only to background runs (wait: false).');
+          }
+
+          const active = runTracker.activeRunError(wd.dir);
+          if (active) return err(active);
+
+          foregroundRunDir = wd.dir;
+          const result = await runPlaywright(cmd, wd.dir, effectiveTimeout, playwright.env).finally(
+            () => (foregroundRunDir = null)
           );
-          if ('error' in started) return err(started.error);
-          // "summary" and "failures" were accepted and ignored before background
-          // detail existed, so they keep selecting the default.
+          const failure = spawnFailure(
+            result,
+            `Playwright test run exceeded the ${effectiveTimeout}ms timeout and was killed.`
+          );
+          if (failure) return failure;
+
+          const report = readReportOrError(config, wd.dir, {
+            missing: `Test run completed but results.json was not found.\nstderr: ${result.stderr ?? ''}`,
+            invalid: (error) =>
+              `Test run completed but results.json was invalid: ${error}\nstderr: ${result.stderr ?? ''}`,
+          });
+          if (!report.ok) return report.response;
+
           return ok(
-            runTracker.runStatus(started.run, detail === 'full' ? 'full' : 'progress'),
-            runStatusCsv,
+            summarizeRunReport(report.report, result.status ?? -1, detail ?? 'failures'),
+            runReportCsv,
             { format, pretty }
           );
-        }
-
-        if (detail === 'progress') {
-          return err('detail "progress" applies only to background runs (wait: false).');
-        }
-
-        const result = runPlaywright(cmd, wd.dir, effectiveTimeout, playwright.env);
-        const failure = spawnFailure(
-          result,
-          `Playwright test run exceeded the ${effectiveTimeout}ms timeout and was killed.`
-        );
-        if (failure) return failure;
-
-        const report = readReportOrError(config, wd.dir, {
-          missing: `Test run completed but results.json was not found.\nstderr: ${result.stderr ?? ''}`,
-          invalid: (error) =>
-            `Test run completed but results.json was invalid: ${error}\nstderr: ${result.stderr ?? ''}`,
         });
-        if (!report.ok) return report.response;
-
-        return ok(
-          summarizeRunReport(report.report, result.status ?? -1, detail ?? 'failures'),
-          runReportCsv,
-          { format, pretty }
-        );
-      });
+      // A waiting call checks its paths when its turn comes, because they can change until then.
+      return wait === false ? run() : foreground.enqueue(run);
     }
   );
 
@@ -521,7 +526,7 @@ export function createServer(options: CreateServerOptions = {}) {
         if (!run) return err(`Unknown runId: ${runId}`);
         if (workingDirectory !== undefined) {
           return withWorkingDir(config, workingDirectory, (wd) => {
-            if (wd.dir !== run.cwd) {
+            if (!isSameDir(wd.dir, run.cwd)) {
               return err(
                 `workingDirectory "${wd.dir}" does not match runId ${runId} workingDirectory "${run.cwd}".`
               );
@@ -868,48 +873,51 @@ export function createServer(options: CreateServerOptions = {}) {
           'Pass either tag or grep, not both. To match a tag and a title, use grep alone.'
         );
       }
-      return withWorkingDir(config, workingDirectory, (wd) => {
-        const playwright = preparePlaywright(config, wd.dir, env);
-        if ('error' in playwright) return err(playwright.error);
+      const list = async () =>
+        withWorkingDir(config, workingDirectory, async (wd) => {
+          const playwright = preparePlaywright(config, wd.dir, env);
+          if ('error' in playwright) return err(playwright.error);
 
-        const fileFilter = spec && process.platform === 'win32' ? windowsFileFilter(spec) : spec;
-        const args = listTestsArgs({ tag, project, spec: fileFilter, grep, grepInvert });
-        const result = runPlaywright([...playwright.cmd, ...args], wd.dir, timeout, playwright.env);
-        const failure = spawnFailure(
-          result,
-          `Listing Playwright tests exceeded the ${timeout}ms timeout and was killed.`
-        );
-        if (failure) return failure;
-
-        const stdout = result.stdout ?? '';
-        // Requests that predate CLI-equivalent discovery return whatever was
-        // listed, even when Playwright fails, e.g. because no test has the tag.
-        const cliSemantics =
-          detail !== 'brief' ||
-          [project, spec, grep, grepInvert].some((filter) => filter !== undefined);
-        if (cliSemantics && result.status !== 0) {
-          const errors = listErrorTexts(stdout);
-          const reason = errors.length > 0 ? errors.join('\n') : (result.stderr ?? '');
-          return err(
-            `Playwright test discovery failed (exit code ${result.status}): ${stripVTControlCharacters(reason).trim()}`
+          const fileFilter = spec && process.platform === 'win32' ? windowsFileFilter(spec) : spec;
+          const args = listTestsArgs({ tag, project, spec: fileFilter, grep, grepInvert });
+          const cmd = [...playwright.cmd, ...args];
+          const result = await runPlaywright(cmd, wd.dir, timeout, playwright.env);
+          const failure = spawnFailure(
+            result,
+            `Listing Playwright tests exceeded the ${timeout}ms timeout and was killed.`
           );
-        }
+          if (failure) return failure;
 
-        try {
-          if (detail === 'summary') {
-            return ok(parseListSummaryJson(stdout), listTestsCsv, { format, pretty });
+          const stdout = result.stdout ?? '';
+          // Requests that predate CLI-equivalent discovery return whatever was
+          // listed, even when Playwright fails, e.g. because no test has the tag.
+          const cliSemantics =
+            detail !== 'brief' ||
+            [project, spec, grep, grepInvert].some((filter) => filter !== undefined);
+          if (cliSemantics && result.status !== 0) {
+            const errors = listErrorTexts(stdout);
+            const reason = errors.length > 0 ? errors.join('\n') : (result.stderr ?? '');
+            return err(
+              `Playwright test discovery failed (exit code ${result.status}): ${stripVTControlCharacters(reason).trim()}`
+            );
           }
-          if (detail === 'full') {
-            return ok(parseFullListJson(stdout), listTestsCsv, { format, pretty });
+
+          try {
+            if (detail === 'summary') {
+              return ok(parseListSummaryJson(stdout), listTestsCsv, { format, pretty });
+            }
+            if (detail === 'full') {
+              return ok(parseFullListJson(stdout), listTestsCsv, { format, pretty });
+            }
+            const tests = parseListJson(stdout, cliSemantics);
+            return ok({ count: tests.length, tests }, listTestsCsv, { format, pretty });
+          } catch (e) {
+            return err(
+              `Failed to parse Playwright --list JSON output: ${errorMessage(e)}\nstderr: ${result.stderr ?? ''}`
+            );
           }
-          const tests = parseListJson(stdout, cliSemantics);
-          return ok({ count: tests.length, tests }, listTestsCsv, { format, pretty });
-        } catch (e) {
-          return err(
-            `Failed to parse Playwright --list JSON output: ${errorMessage(e)}\nstderr: ${result.stderr ?? ''}`
-          );
-        }
-      });
+        });
+      return foreground.enqueue(list);
     }
   );
 
