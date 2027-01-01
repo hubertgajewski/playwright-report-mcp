@@ -351,7 +351,7 @@ export function createServer(options: CreateServerOptions = {}) {
           .boolean()
           .optional()
           .describe(
-            'Wait for completion before returning. Defaults to true. Set false to start a background run and poll it with get_run_status.'
+            'Wait for completion before returning. Defaults to true. Set false to start a background run and poll it with get_run_status, for example when the run can take longer than the MCP client waits for a tool call.'
           ),
         updateSnapshots: z
           .enum(['all', 'changed', 'missing', 'none'])
@@ -402,24 +402,27 @@ export function createServer(options: CreateServerOptions = {}) {
         ...formatFields,
       }),
     },
-    async ({
-      workingDirectory,
-      spec,
-      browser,
-      tag,
-      timeout,
-      wait,
-      updateSnapshots,
-      headed,
-      workers,
-      retries,
-      maxFailures,
-      env,
-      trace,
-      detail,
-      format,
-      pretty,
-    }) => {
+    async (
+      {
+        workingDirectory,
+        spec,
+        browser,
+        tag,
+        timeout,
+        wait,
+        updateSnapshots,
+        headed,
+        workers,
+        retries,
+        maxFailures,
+        env,
+        trace,
+        detail,
+        format,
+        pretty,
+      },
+      { mcpReq }
+    ) => {
       const run = async () =>
         withWorkingDir(config, workingDirectory, async (wd) => {
           const playwright = preparePlaywright(config, wd.dir, env);
@@ -473,9 +476,13 @@ export function createServer(options: CreateServerOptions = {}) {
           if (active) return err(active);
 
           foregroundRunDir = wd.dir;
-          const result = await runPlaywright(cmd, wd.dir, effectiveTimeout, playwright.env).finally(
-            () => (foregroundRunDir = null)
-          );
+          const result = await runPlaywright(
+            cmd,
+            wd.dir,
+            effectiveTimeout,
+            playwright.env,
+            mcpReq.signal
+          ).finally(() => (foregroundRunDir = null));
           const failure = spawnFailure(
             result,
             `Playwright test run exceeded the ${effectiveTimeout}ms timeout and was killed.`
@@ -854,19 +861,22 @@ export function createServer(options: CreateServerOptions = {}) {
         ...formatFields,
       }),
     },
-    async ({
-      workingDirectory,
-      tag,
-      project,
-      spec,
-      grep,
-      grepInvert,
-      detail,
-      timeout,
-      env,
-      format,
-      pretty,
-    }) => {
+    async (
+      {
+        workingDirectory,
+        tag,
+        project,
+        spec,
+        grep,
+        grepInvert,
+        detail,
+        timeout,
+        env,
+        format,
+        pretty,
+      },
+      { mcpReq }
+    ) => {
       // Playwright keeps only the last --grep, so one of the two would be ignored.
       if (tag && grep) {
         return err(
@@ -881,7 +891,7 @@ export function createServer(options: CreateServerOptions = {}) {
           const fileFilter = spec && process.platform === 'win32' ? windowsFileFilter(spec) : spec;
           const args = listTestsArgs({ tag, project, spec: fileFilter, grep, grepInvert });
           const cmd = [...playwright.cmd, ...args];
-          const result = await runPlaywright(cmd, wd.dir, timeout, playwright.env);
+          const result = await runPlaywright(cmd, wd.dir, timeout, playwright.env, mcpReq.signal);
           const failure = spawnFailure(
             result,
             `Listing Playwright tests exceeded the ${timeout}ms timeout and was killed.`

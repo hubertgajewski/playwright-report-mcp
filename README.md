@@ -376,6 +376,12 @@ When a run exceeds its `timeout`, the server stops Playwright together with its 
 
 The server stops active runs in the same way when it closes, for example because you quit the MCP client. Playwright then gets 1 second instead of 3. If the server itself is killed, its runs continue.
 
+#### Cancelled calls
+
+When you cancel a `run_tests` or `list_tests` call, the server stops Playwright in the same way as after a timeout. If the call is still waiting for another one, its tests never start. Background runs continue.
+
+Some MCP clients cancel a call by themselves when it takes too long. For test runs that can exceed the limit of your client, set `wait` to `false`.
+
 #### Simultaneous runs
 
 The server never runs the tests of one `workingDirectory` twice at the same time:

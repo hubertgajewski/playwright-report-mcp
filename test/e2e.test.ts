@@ -734,10 +734,14 @@ async function withHangingProject(
     transport: StdioClientTransport;
     readPids: () => number[];
     expectStopped: (deadline: number) => Promise<void>;
-  }) => Promise<void>
+  }) => Promise<void>,
+  mode: 'legacy' | 'auto' = 'legacy'
 ) {
   const cwd = mkdtempSync(join(PW_PROJECT, 'summary-hanging-'));
-  const server = new Client({ name: 'hanging-client', version: '1.0.0' });
+  const server = new Client(
+    { name: 'hanging-client', version: '1.0.0' },
+    { versionNegotiation: { mode } }
+  );
   const pidFiles = ['pids.json', 'web-server.json'].map((name) => join(cwd, name));
   const readPids = (): number[] =>
     pidFiles.filter(existsSync).flatMap((file) => JSON.parse(readFileSync(file, 'utf8')));
@@ -811,6 +815,40 @@ describe.skipIf(SKIP)('timed-out run', () => {
         }
         await expectStopped(deadline);
       });
+    },
+    90_000
+  );
+});
+
+describe.skipIf(SKIP)('cancelled call', () => {
+  it.concurrent.each([
+    { era: 'legacy', mode: 'legacy', test: 'busy', hang: BUSY },
+    { era: 'modern', mode: 'auto', test: 'waiting', hang: WAITING },
+  ] as const)(
+    'leaves no Playwright, browser, or web server process with a $era client and a $test test',
+    async ({ era, mode, hang }) => {
+      await withHangingProject(
+        hang,
+        async ({ server, readPids, expectStopped }) => {
+          expect(server.getProtocolEra()).toBe(era);
+          const call = new AbortController();
+          const result = server.callTool(
+            { name: 'run_tests', arguments: { timeout: 80_000 } },
+            { signal: call.signal }
+          );
+          result.catch(() => {});
+          await vi.waitFor(() => expect(readPids()).toHaveLength(4), {
+            timeout: 30_000,
+            interval: 100,
+          });
+
+          const deadline = Date.now() + 10_000;
+          call.abort();
+          await expect(result).rejects.toThrow();
+          await expectStopped(deadline);
+        },
+        mode
+      );
     },
     90_000
   );
@@ -946,6 +984,59 @@ test('loads slowly', () => {});`,
         expect(status.elapsedMs).toBeLessThan(15_000);
         expect(Date.now() - launchedAt).toBeLessThan(16_000);
         expect((await foreground).isError).toBeFalsy();
+      });
+    },
+    120_000
+  );
+
+  it.concurrent(
+    'cancels only the chosen calls and then continues with the next one',
+    async () => {
+      const slowToLoad = `import { test } from '@playwright/test';
+import { writeFileSync } from 'fs';
+writeFileSync('pid', String(process.pid));
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 80_000);
+test('loads slowly', () => {});`;
+      const specs = {
+        background: sleepingTest(SLOW_MS),
+        active: slowToLoad,
+        waiting: sleepingTest(0),
+        next: sleepingTest(0),
+      };
+      await withProjects(specs, async (server, root) => {
+        const call = (name: string, args: Record<string, unknown>) => {
+          const controller = new AbortController();
+          const result = server.callTool(
+            { name, arguments: { ...args, format: 'json' } },
+            { signal: controller.signal, timeout: 80_000 }
+          );
+          result.catch(() => {});
+          return { result, cancel: () => controller.abort() };
+        };
+        const { runId } = parseResult(
+          await call('run_tests', { workingDirectory: 'background', wait: false }).result
+        );
+        const active = call('list_tests', { workingDirectory: 'active', timeout: 80_000 });
+        const waiting = call('run_tests', { workingDirectory: 'waiting' });
+        const next = call('run_tests', { workingDirectory: 'next' });
+        await waitForFile(join(root, 'active', 'pid'));
+        await waitForFile(join(root, 'background', 'started'));
+
+        waiting.cancel();
+        await delay(1_000);
+        const pid = Number(readFileSync(join(root, 'active', 'pid'), 'utf8'));
+        expect(isAlive(pid)).toBe(true);
+
+        const cancelledAt = Date.now();
+        active.cancel();
+        expect(parseResult(await next.result).stats).toMatchObject({ expected: 1 });
+        expect(isAlive(pid)).toBe(false);
+        expect(Date.now() - cancelledAt).toBeLessThan(20_000);
+        expect(existsSync(join(root, 'waiting', 'started'))).toBe(false);
+        expect(await finishedStatus(server, runId)).toMatchObject({
+          state: 'completed',
+          exitCode: 0,
+        });
       });
     },
     120_000

@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { setTimeout as delay } from 'timers/promises';
 import { existsSync, mkdtempSync, readFileSync } from 'fs';
 import { rm } from 'fs/promises';
@@ -29,10 +29,18 @@ afterAll(async () => {
   await Promise.all(directories.map((dir) => rm(dir, options)));
 });
 
-function run(script: string, timeoutMs = 30_000) {
+const NEVER = new AbortController().signal;
+
+function run(script: string, timeoutMs = 30_000, signal = NEVER) {
   const cwd = mkdtempSync(join(tmpdir(), 'playwright-process-'));
   directories.push(cwd);
-  const result = runPlaywright([process.execPath, '-e', script], cwd, timeoutMs, process.env);
+  const result = runPlaywright(
+    [process.execPath, '-e', script],
+    cwd,
+    timeoutMs,
+    process.env,
+    signal
+  );
   return { cwd, result };
 }
 
@@ -52,14 +60,14 @@ describe('runPlaywright', () => {
   });
 
   it('reports a command that cannot start', async () => {
-    const result = await runPlaywright(['/does/not/exist'], tmpdir(), 30_000, process.env);
+    const result = await runPlaywright(['/does/not/exist'], tmpdir(), 30_000, process.env, NEVER);
     expect(result).toMatchObject({ status: null, timedOut: false });
     expect(result.error?.message).toContain('ENOENT');
   });
 
   it('reports arguments that cannot be passed to a process', async () => {
     const cmd = [process.execPath, 'null\0byte'];
-    const result = await runPlaywright(cmd, tmpdir(), 30_000, process.env);
+    const result = await runPlaywright(cmd, tmpdir(), 30_000, process.env, NEVER);
     expect(result.error?.message).toContain('null bytes');
   });
 
@@ -98,6 +106,48 @@ describe('runPlaywright', () => {
       error: { message: 'the output is larger than 10 MB' },
     });
   }, 15_000);
+
+  const waitForFile = (file: string) =>
+    vi.waitFor(() => expect(existsSync(file)).toBe(true), { timeout: 10_000, interval: 20 });
+  // Never ends by itself, and ignores the request to shut down.
+  const stubborn = `process.on('SIGINT', () => {});
+    require('fs').writeFileSync('started', '');
+    setInterval(() => {}, 1000);`;
+
+  it('stops a command when its call is cancelled', async () => {
+    const call = new AbortController();
+    // The timeout passes while the command is being stopped.
+    const { cwd, result } = run(stubborn, 3_000, call.signal);
+    await waitForFile(join(cwd, 'started'));
+    call.abort();
+    expect(await result).toMatchObject({
+      timedOut: false,
+      error: { message: 'the call was cancelled' },
+    });
+  }, 15_000);
+
+  it('keeps the timeout when the call is cancelled while the command stops', async () => {
+    const call = new AbortController();
+    setTimeout(() => call.abort(), 2_500);
+    const { result } = run(
+      `process.on('SIGINT', () => setTimeout(() => process.exit(), 1_500));
+       setInterval(() => {}, 1000);`,
+      2_000,
+      call.signal
+    );
+    expect(await result).toMatchObject({ timedOut: true, error: undefined });
+  }, 15_000);
+
+  it('does not start a command for a call that is already cancelled', async () => {
+    const { cwd, result } = run(
+      `require('fs').writeFileSync('started', '');`,
+      30_000,
+      AbortSignal.abort()
+    );
+    expect((await result).error?.message).toBe('the call was cancelled');
+    await delay(500);
+    expect(existsSync(join(cwd, 'started'))).toBe(false);
+  });
 
   // The child leads a process group of its own, like a browser or the web server, and
   // its own child shares that group. None of them stops by itself.
